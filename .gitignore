@@ -1,0 +1,50 @@
+# Markdown files (kept on this computer only)
+*.md
+
+# Virtual environments and Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+/build/
+/dist/
+
+# Datasets, raw and processed
+# The leading slash limits this to the top-level folder, so source code is safe.
+/data/
+
+# Private documents, including the author manuscript
+/docs/private/
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json
+secrets*.json
+token*.json
+
+# Experiment logs and outputs
+/logs/
+/runs/
+/outputs/
+/mlruns/
+*.log
+
+# Model weights
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+
+# Personal settings and system files
+.claude/settings.local.json
+.DS_Store
