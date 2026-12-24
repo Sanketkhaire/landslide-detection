@@ -5,7 +5,7 @@ red, green, blue and DEM, in that order. Values stay exactly as they were
 saved; rescaling comes later, once we know what the real data looks like.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import cv2
@@ -63,21 +63,32 @@ class LandslideDataset(Dataset):
 
     Labels are 1 for landslide and 0 for no landslide. They are returned
     separately and never placed inside the image tensor.
+
+    Pass a transform for training images only, so that validation and test
+    images are the same every time.
     """
 
-    def __init__(self, pairs: Sequence[ImagePair], labels: Sequence[int]):
+    def __init__(
+        self,
+        pairs: Sequence[ImagePair],
+        labels: Sequence[int],
+        transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    ):
         if len(pairs) != len(labels):
             raise ValueError(f"Got {len(pairs)} pairs but {len(labels)} labels")
         if any(label not in (0, 1) for label in labels):
             raise ValueError("Labels must be 0 (no landslide) or 1 (landslide)")
         self.pairs = list(pairs)
         self.labels = list(labels)
+        self.transform = transform
 
     def __len__(self) -> int:
         return len(self.pairs)
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
         image = load_pair(self.pairs[index])
+        if self.transform is not None:
+            image = self.transform(image)
         label = torch.tensor(self.labels[index], dtype=torch.float32)
         return image, label
 

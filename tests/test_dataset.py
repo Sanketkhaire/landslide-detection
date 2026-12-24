@@ -128,3 +128,13 @@ def test_bad_labels_are_errors(tmp_path):
         LandslideDataset([pair], labels=[1, 0])
     with pytest.raises(ValueError, match="Labels must be 0"):
         LandslideDataset([pair], labels=[2])
+
+
+def test_transform_changes_the_image_but_not_the_label(tmp_path):
+    pair = make_pair(tmp_path)
+    plain = LandslideDataset([pair], labels=[1])
+    changed = LandslideDataset([pair], labels=[1], transform=lambda image: image + 1)
+
+    assert torch.equal(plain[0][0], plain[0][0])
+    assert torch.equal(changed[0][0], plain[0][0] + 1)
+    assert changed[0][1].item() == 1
