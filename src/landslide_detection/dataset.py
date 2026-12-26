@@ -1,8 +1,8 @@
 """Load satellite images and DEMs as tensors a CNN can use.
 
-Each example becomes a tensor of shape [4, height, width]. The channels are
-red, green, blue and DEM, in that order. Values stay exactly as they were
-saved; rescaling comes later, once we know what the real data looks like.
+Each example becomes a tensor of shape [4, size, size]. The channels are red,
+green, blue and DEM, in that order. The photo and DEM have different sizes on
+disk, so both are resized first. Values stay on their original 0 to 255 scale.
 """
 
 from collections.abc import Callable, Sequence
@@ -11,9 +11,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import Dataset
 
 from landslide_detection.pairing import ImagePair
+
+IMAGE_SIZE = 256
+# The largest difference between a real photo and its DEM is about 2%.
+MAX_SHAPE_DIFFERENCE = 0.05
 
 
 class ImageLoadError(ValueError):
@@ -42,20 +47,38 @@ def read_dem(path: Path) -> np.ndarray:
     return dem
 
 
-def load_pair(pair: ImagePair) -> torch.Tensor:
-    """Stack one satellite image and its DEM into a [4, height, width] tensor."""
+def resize(image: np.ndarray, size: int) -> torch.Tensor:
+    """Resize [height, width] or [height, width, channels] to [channels, size, size].
+
+    New pixels are blended from nearby old ones. When an image shrinks,
+    antialias also blends in the pixels that would otherwise be skipped.
+    """
+    if image.ndim == 2:
+        image = image[:, :, np.newaxis]
+    # Training needs decimal numbers. float32 holds every 8-bit and 16-bit
+    # whole number exactly. PyTorch expects channels first.
+    tensor = torch.from_numpy(image.astype(np.float32)).permute(2, 0, 1)
+    batch = tensor.unsqueeze(0)  # interpolate expects a batch of images.
+    resized = F.interpolate(
+        batch, size=(size, size), mode="bilinear", align_corners=False, antialias=True
+    )
+    return resized.squeeze(0)
+
+
+def load_pair(pair: ImagePair, size: int = IMAGE_SIZE) -> torch.Tensor:
+    """Resize a photo and its DEM and stack them into a [4, size, size] tensor."""
     rgb = read_rgb(pair.rgb_path)
     dem = read_dem(pair.dem_path)
-    if rgb.shape[:2] != dem.shape:
+    # The sizes may differ, but both must cover the same area of ground, so
+    # their width-to-height ratios should be nearly equal.
+    rgb_ratio = rgb.shape[1] / rgb.shape[0]
+    dem_ratio = dem.shape[1] / dem.shape[0]
+    if abs(rgb_ratio / dem_ratio - 1) > MAX_SHAPE_DIFFERENCE:
         raise ImageLoadError(
-            f"{pair.sample_id}: satellite image is {rgb.shape[:2]} "
-            f"but DEM is {dem.shape} (height, width)"
+            f"{pair.sample_id}: satellite image is {rgb.shape[:2]} but DEM is "
+            f"{dem.shape} (height, width), so they may not show the same area"
         )
-    # Decimal numbers are needed for training. float32 holds every 8-bit and
-    # 16-bit whole number exactly, so no height detail is lost.
-    stacked = np.dstack([rgb.astype(np.float32), dem.astype(np.float32)])
-    # OpenCV puts channels last; PyTorch expects them first.
-    return torch.from_numpy(stacked).permute(2, 0, 1).contiguous()
+    return torch.cat([resize(rgb, size), resize(dem, size)])
 
 
 class LandslideDataset(Dataset):
@@ -73,6 +96,7 @@ class LandslideDataset(Dataset):
         pairs: Sequence[ImagePair],
         labels: Sequence[int],
         transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
+        image_size: int = IMAGE_SIZE,
     ):
         if len(pairs) != len(labels):
             raise ValueError(f"Got {len(pairs)} pairs but {len(labels)} labels")
@@ -81,12 +105,13 @@ class LandslideDataset(Dataset):
         self.pairs = list(pairs)
         self.labels = list(labels)
         self.transform = transform
+        self.image_size = image_size
 
     def __len__(self) -> int:
         return len(self.pairs)
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        image = load_pair(self.pairs[index])
+        image = load_pair(self.pairs[index], self.image_size)
         if self.transform is not None:
             image = self.transform(image)
         label = torch.tensor(self.labels[index], dtype=torch.float32)

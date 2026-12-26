@@ -9,18 +9,21 @@ import pytest
 import torch
 
 from landslide_detection.dataset import (
+    IMAGE_SIZE,
     ImageLoadError,
     LandslideDataset,
     load_pair,
     read_dem,
     read_rgb,
+    resize,
 )
 from landslide_detection.pairing import ImagePair
 
-HEIGHT, WIDTH = 2, 3  # Different on purpose, so swapping them is noticed.
+SIZE = 3  # Images saved at this size are not changed by resizing to it.
+DEM_VALUES = ((1, 2, 3), (4, 5, 6), (7, 8, 9))
 
 
-def save_rgb(path, color=(120, 90, 60), height=HEIGHT, width=WIDTH):
+def save_rgb(path, color=(120, 90, 60), height=SIZE, width=SIZE):
     """Save a one-color image. OpenCV writes blue, green, red."""
     red, green, blue = color
     image = np.full((height, width, 3), (blue, green, red), dtype=np.uint8)
@@ -33,7 +36,7 @@ def save_dem(path, values, dtype):
     return path
 
 
-def make_pair(folder, dem_values=((1, 2, 3), (4, 5, 6)), dtype=np.uint8, **rgb_options):
+def make_pair(folder, dem_values=DEM_VALUES, dtype=np.uint8, **rgb_options):
     return ImagePair(
         "A",
         save_rgb(folder / "rgb.png", **rgb_options),
@@ -51,13 +54,13 @@ def test_red_image_has_its_values_in_the_red_channel(tmp_path):
 @pytest.mark.parametrize(
     ("dtype", "values"),
     [
-        (np.uint8, [[0, 1, 2], [100, 254, 255]]),
-        (np.uint16, [[0, 1, 850], [851, 40000, 65535]]),
+        (np.uint8, [[0, 1, 2], [100, 101, 102], [253, 254, 255]]),
+        (np.uint16, [[0, 1, 2], [850, 851, 852], [40000, 65534, 65535]]),
     ],
 )
 def test_dem_values_survive_loading(tmp_path, dtype, values):
     dem = read_dem(save_dem(tmp_path / "dem.png", values, dtype))
-    tensor = load_pair(make_pair(tmp_path, values, dtype))
+    tensor = load_pair(make_pair(tmp_path, values, dtype), size=SIZE)
 
     assert dem.dtype == dtype
     assert dem.tolist() == values
@@ -65,19 +68,60 @@ def test_dem_values_survive_loading(tmp_path, dtype, values):
 
 
 def test_pair_becomes_four_channels_in_the_right_order(tmp_path):
-    tensor = load_pair(make_pair(tmp_path, color=(120, 90, 60)))
+    tensor = load_pair(make_pair(tmp_path, color=(120, 90, 60)), size=SIZE)
 
-    assert tensor.shape == (4, HEIGHT, WIDTH)
+    assert tensor.shape == (4, SIZE, SIZE)
     assert tensor.dtype == torch.float32
-    assert tensor[:, 0, 0].tolist() == [120, 90, 60, 1]
-    assert tensor[:, 1, 2].tolist() == [120, 90, 60, 6]
+    assert tensor[:, 0, 2].tolist() == [120, 90, 60, 3]  # Top right.
+    assert tensor[:, 2, 0].tolist() == [120, 90, 60, 7]  # Bottom left.
 
 
-def test_different_sizes_are_an_error(tmp_path):
-    pair = make_pair(tmp_path, height=4, width=4)
+def test_enlarging_blends_neighboring_pixels():
+    row = np.array([[10, 20]], dtype=np.uint8)
+
+    resized = resize(row, 4)
+
+    assert resized.shape == (1, 4, 4)
+    assert resized[0, 0].tolist() == [10, 12.5, 17.5, 20]
+
+
+def test_shrinking_blends_all_pixels_instead_of_skipping_some():
+    stripes = np.zeros((40, 40), dtype=np.uint8)
+    stripes[:, ::4] = 200  # One bright column in every four; the average is 50.
+
+    resized = resize(stripes, 10)
+
+    assert torch.allclose(resized[:, :, 2:-2], torch.tensor(50.0), atol=1)
+
+
+def center_of(channel):
+    """Return the average (row, column) of the bright pixels."""
+    rows, columns = torch.nonzero(channel > 127, as_tuple=True)
+    return rows.float().mean().item(), columns.float().mean().item()
+
+
+@pytest.mark.parametrize("scale", [2, 4])
+@pytest.mark.parametrize("size", [16, 64, 256])
+def test_photo_and_dem_stay_aligned_after_resizing(tmp_path, scale, size):
+    dem = np.zeros((20, 24), dtype=np.uint8)
+    dem[3:8, 14:20] = 255  # Off center, so a flip or swap is noticed.
+    photo = np.kron(dem, np.ones((scale, scale), dtype=np.uint8))
+    assert cv2.imwrite(str(tmp_path / "rgb.png"), np.dstack([photo] * 3))
+    pair = ImagePair("A", tmp_path / "rgb.png", save_dem(tmp_path / "dem.png", dem, np.uint8))
+
+    tensor = load_pair(pair, size=size)
+
+    expected = (5.5 / 20 * size - 0.5, 17 / 24 * size - 0.5)
+    assert tensor.shape == (4, size, size)
+    assert center_of(tensor[0]) == pytest.approx(expected, abs=0.6)
+    assert center_of(tensor[3]) == pytest.approx(expected, abs=0.6)
+
+
+def test_different_shapes_are_an_error(tmp_path):
+    wide_dem = [[1, 2, 3], [4, 5, 6]]
 
     with pytest.raises(ImageLoadError, match="A: satellite image is"):
-        load_pair(pair)
+        load_pair(make_pair(tmp_path, wide_dem, height=4, width=4))
 
 
 def test_dem_with_color_channels_is_an_error(tmp_path):
@@ -116,7 +160,7 @@ def test_dataset_returns_image_and_label_separately(tmp_path):
     image, label = dataset[0]
 
     assert len(dataset) == 2
-    assert image.shape == (4, HEIGHT, WIDTH)
+    assert image.shape == (4, IMAGE_SIZE, IMAGE_SIZE)
     assert label.item() == 1
     assert dataset[1][1].item() == 0
 
