@@ -4,8 +4,9 @@ Each example becomes a tensor of shape [4, size, size]. The channels are red,
 green, blue and DEM, in that order. The photo and DEM have different sizes on
 disk, so both are resized first. Photo values stay on their 0 to 255 scale.
 
-DEMs get two extra steps, so that they do not reveal their original size: they are
-shrunk to one small size first, and stretched to the range 0 to 255 at the end.
+DEMs get two extra steps, so that they reveal less about their original size: they
+are shrunk to one small size first, and stretched to 0 to 255 at the end. A model
+may still find weaker clues.
 """
 
 from collections.abc import Callable, Sequence
