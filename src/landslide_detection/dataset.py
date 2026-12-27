@@ -2,7 +2,10 @@
 
 Each example becomes a tensor of shape [4, size, size]. The channels are red,
 green, blue and DEM, in that order. The photo and DEM have different sizes on
-disk, so both are resized first. Values stay on their original 0 to 255 scale.
+disk, so both are resized first. Photo values stay on their 0 to 255 scale.
+
+DEMs get two extra steps, so that they do not reveal their original size: they are
+shrunk to one small size first, and stretched to the range 0 to 255 at the end.
 """
 
 from collections.abc import Callable, Sequence
@@ -17,6 +20,9 @@ from torch.utils.data import Dataset
 from landslide_detection.pairing import ImagePair
 
 IMAGE_SIZE = 256
+# Landslide DEMs are usually smaller, so enlarging them straight to 256 leaves
+# them blurrier, and a CNN could use that blur to guess the label.
+DEM_SIZE = 48
 # The largest difference between a real photo and its DEM is about 2%.
 MAX_SHAPE_DIFFERENCE = 0.05
 
@@ -65,8 +71,18 @@ def resize(image: np.ndarray, size: int) -> torch.Tensor:
     return resized.squeeze(0)
 
 
+def stretch(dem: torch.Tensor) -> torch.Tensor:
+    """Make the lowest value 0 and the highest 255, keeping the order and proportions."""
+    low, high = dem.min(), dem.max()
+    return (dem - low) / (high - low) * 255
+
+
 def load_pair(pair: ImagePair, size: int = IMAGE_SIZE) -> torch.Tensor:
-    """Resize a photo and its DEM and stack them into a [4, size, size] tensor."""
+    """Resize a photo and its DEM and stack them into a [4, size, size] tensor.
+
+    The DEM is also shrunk to DEM_SIZE first and stretched to 0 to 255 at the end.
+    A blank DEM becomes all zeros.
+    """
     rgb = read_rgb(pair.rgb_path)
     dem = read_dem(pair.dem_path)
     # The sizes may differ, but both must cover the same area of ground, so
@@ -78,7 +94,15 @@ def load_pair(pair: ImagePair, size: int = IMAGE_SIZE) -> torch.Tensor:
             f"{pair.sample_id}: satellite image is {rgb.shape[:2]} but DEM is "
             f"{dem.shape} (height, width), so they may not show the same area"
         )
-    return torch.cat([resize(rgb, size), resize(dem, size)])
+    if dem.min() == dem.max():
+        # Stretching a blank DEM would divide by zero or enlarge rounding errors.
+        dem_channel = torch.zeros(1, size, size)
+    else:
+        # Shrinking pulls the extreme values inward, and more so in large DEMs, so
+        # the stretch must come after it.
+        small_dem = resize(dem, DEM_SIZE)[0].numpy()
+        dem_channel = stretch(resize(small_dem, size))
+    return torch.cat([resize(rgb, size), dem_channel])
 
 
 class LandslideDataset(Dataset):

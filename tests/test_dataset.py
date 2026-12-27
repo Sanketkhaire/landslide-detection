@@ -16,6 +16,7 @@ from landslide_detection.dataset import (
     read_dem,
     read_rgb,
     resize,
+    stretch,
 )
 from landslide_detection.pairing import ImagePair
 
@@ -60,11 +61,9 @@ def test_red_image_has_its_values_in_the_red_channel(tmp_path):
 )
 def test_dem_values_survive_loading(tmp_path, dtype, values):
     dem = read_dem(save_dem(tmp_path / "dem.png", values, dtype))
-    tensor = load_pair(make_pair(tmp_path, values, dtype), size=SIZE)
 
     assert dem.dtype == dtype
     assert dem.tolist() == values
-    assert tensor[3].tolist() == values
 
 
 def test_pair_becomes_four_channels_in_the_right_order(tmp_path):
@@ -72,8 +71,10 @@ def test_pair_becomes_four_channels_in_the_right_order(tmp_path):
 
     assert tensor.shape == (4, SIZE, SIZE)
     assert tensor.dtype == torch.float32
-    assert tensor[:, 0, 2].tolist() == [120, 90, 60, 3]  # Top right.
-    assert tensor[:, 2, 0].tolist() == [120, 90, 60, 7]  # Bottom left.
+    for channel, value in zip(tensor[:3], (120, 90, 60), strict=True):
+        assert torch.allclose(channel, torch.tensor(float(value)))
+    assert tensor[3, 0, 0] == 0  # The lowest DEM value is at the top left.
+    assert tensor[3, 2, 2] == 255  # The highest is at the bottom right.
 
 
 def test_enlarging_blends_neighboring_pixels():
@@ -115,6 +116,68 @@ def test_photo_and_dem_stay_aligned_after_resizing(tmp_path, scale, size):
     assert tensor.shape == (4, size, size)
     assert center_of(tensor[0]) == pytest.approx(expected, abs=0.6)
     assert center_of(tensor[3]) == pytest.approx(expected, abs=0.6)
+
+
+def cliff(size):
+    """Return low ground on the left and high ground on the right."""
+    dem = np.zeros((size, size), dtype=np.uint8)
+    dem[:, size // 2 :] = 200
+    return dem
+
+
+def steepest_step(channel):
+    """Return the largest change between side-by-side pixels; blur lowers it."""
+    return channel.diff(dim=1).abs().max().item()
+
+
+def test_small_and_large_dems_end_up_similarly_blurry(tmp_path):
+    dems = [cliff(size) for size in (48, 64, 96, 192)]
+    straight = [steepest_step(resize(dem, IMAGE_SIZE)[0]) for dem in dems]
+    loaded = [steepest_step(load_pair(make_pair(tmp_path, dem))[3]) for dem in dems]
+
+    assert max(straight) / min(straight) == pytest.approx(4)
+    # Not exactly 1, because shrinking a large DEM adds a little blur of its own.
+    assert max(loaded) / min(loaded) < 1.4
+
+
+def test_stretch_keeps_the_order_and_proportions():
+    stretched = stretch(torch.tensor([[250.0, 10.0, 130.0]]))
+
+    assert stretched.tolist() == [[255, 0, 127.5]]
+
+
+@pytest.mark.parametrize("dem_size", [48, 100, 300])
+def test_every_dem_ends_up_with_the_same_range(tmp_path, dem_size):
+    dem = np.full((dem_size, dem_size), 100, dtype=np.uint8)
+    dem[5, 5], dem[20, 30] = 0, 255  # Single pixels, which shrinking averages away.
+
+    channel = load_pair(make_pair(tmp_path, dem))[3]
+
+    assert channel.min() == 0
+    assert channel.max() == pytest.approx(255)
+
+
+def test_16_bit_dem_gives_the_same_result_as_8_bit(tmp_path):
+    dem = np.array(DEM_VALUES)
+    eight_bit = load_pair(make_pair(tmp_path, dem, np.uint8))
+    sixteen_bit = load_pair(make_pair(tmp_path, dem * 5000 + 1000, np.uint16))
+
+    assert torch.allclose(eight_bit, sixteen_bit, atol=0.01)
+
+
+@pytest.mark.parametrize("value", [0, 77, 255, 40001])
+def test_blank_dem_stays_blank(tmp_path, value):
+    blank = np.full((50, 50), value)
+
+    assert (load_pair(make_pair(tmp_path, blank, np.uint16))[3] == 0).all()
+
+
+def test_extra_dem_steps_do_not_change_the_photo(tmp_path):
+    photo = np.dstack([cliff(192)] * 3)
+    pair = make_pair(tmp_path, cliff(48))
+    assert cv2.imwrite(str(pair.rgb_path), photo)
+
+    assert torch.equal(load_pair(pair)[:3], resize(photo, IMAGE_SIZE))
 
 
 def test_different_shapes_are_an_error(tmp_path):
