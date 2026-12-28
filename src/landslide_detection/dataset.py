@@ -10,6 +10,7 @@ may still find weaker clues.
 """
 
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -141,6 +142,34 @@ class LandslideDataset(Dataset):
             image = self.transform(image)
         label = torch.tensor(self.labels[index], dtype=torch.float32)
         return image, label
+
+
+class StoredPhotos(Dataset):
+    """Load every example once and keep it in memory, so each epoch starts fast.
+
+    The transform runs each time an example is used, so random changes differ
+    from epoch to epoch. The stored images themselves stay unchanged.
+    """
+
+    def __init__(
+        self,
+        dataset: Dataset,
+        transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
+    ):
+        with ThreadPoolExecutor() as pool:  # map keeps the original order.
+            examples = list(pool.map(dataset.__getitem__, range(len(dataset))))
+        self.images = [image for image, _ in examples]
+        self.labels = [label for _, label in examples]
+        self.transform = transform
+
+    def __len__(self) -> int:
+        return len(self.images)
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
+        image = self.images[index]
+        if self.transform is not None:
+            image = self.transform(image)
+        return image, self.labels[index]
 
 
 def _read_unchanged(path: Path) -> np.ndarray:

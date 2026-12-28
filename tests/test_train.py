@@ -1,0 +1,299 @@
+"""Tests for the training loop, using tiny made-up photos."""
+
+import csv
+import json
+import math
+
+import cv2
+import numpy as np
+import pytest
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+
+from landslide_detection import train
+from landslide_detection.dataset import StoredPhotos
+from landslide_detection.model import LandslideCNN
+from landslide_detection.normalization import Normalization, measure_normalization
+from landslide_detection.split import SplitRow, save_split
+from landslide_detection.train import (
+    Predictions,
+    PrepareInput,
+    Settings,
+    fit,
+    load_part,
+    predict,
+    run,
+    train_one_epoch,
+)
+
+CPU = torch.device("cpu")
+
+
+def keep(images):
+    return images
+
+
+def make_batches(count=12, batch_size=4, shuffle=False) -> DataLoader:
+    """Photos of random noise. Landslide photos are a little brighter."""
+    generator = torch.Generator().manual_seed(0)
+    labels = torch.arange(count).remainder(2).float()
+    images = torch.randn(count, 4, 16, 16, generator=generator) + labels.view(-1, 1, 1, 1)
+    return DataLoader(TensorDataset(images, labels), batch_size=batch_size, shuffle=shuffle)
+
+
+def make_model() -> LandslideCNN:
+    torch.manual_seed(0)
+    return LandslideCNN()
+
+
+def copy_state(model):
+    return {name: value.clone() for name, value in model.state_dict().items()}
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [("rgb", [1, 1, 1, 0]), ("rgb_dem", [1, 1, 1, 1]), ("dem", [0, 0, 0, 1])],
+)
+def test_each_version_hides_the_right_channels(version, expected):
+    prepare = PrepareInput(Normalization((10.0,) * 4, (5.0,) * 4), version)
+    images = torch.full((2, 4, 3, 3), 15.0)  # (15 - 10) / 5 = 1
+
+    result = prepare(images)
+
+    assert result[:, :, 0, 0].tolist() == [expected, expected]
+    assert (images == 15).all()
+
+
+def test_an_epoch_updates_once_per_batch_and_averages_per_photo():
+    batches = make_batches(count=6, batch_size=4)  # One batch of 4 and one of 2.
+    model = make_model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0)  # Weights stay the same.
+    steps = []
+    optimizer.register_step_post_hook(lambda *_: steps.append(1))
+
+    loss = train_one_epoch(model, batches, keep, optimizer, CPU)
+
+    expected = 0
+    for images, labels in batches:
+        batch_loss = torch.nn.functional.binary_cross_entropy_with_logits(model(images), labels)
+        expected += batch_loss.item() * len(labels)
+    assert len(steps) == 2
+    assert loss == pytest.approx(expected / 6)
+
+
+def test_training_switches_back_to_training_mode():
+    model = make_model().eval()  # Validation leaves the model like this.
+    before = copy_state(model)
+
+    train_one_epoch(model, make_batches(), keep, torch.optim.SGD(model.parameters(), lr=0), CPU)
+
+    # Batch norm updates its saved averages only in training mode.
+    saved_averages = "blocks.0.1.running_mean"
+    assert not torch.equal(model.state_dict()[saved_averages], before[saved_averages])
+
+
+def test_old_gradients_are_cleared_before_each_update():
+    batches = make_batches(count=4)
+    results = []
+    for leftover in (0.0, 100.0):
+        model = make_model()
+        for weight in model.parameters():
+            weight.grad = torch.full_like(weight, leftover)
+        train_one_epoch(model, batches, keep, torch.optim.SGD(model.parameters(), lr=0.1), CPU)
+        results.append(copy_state(model))
+
+    assert all(torch.equal(results[0][name], results[1][name]) for name in results[0])
+
+
+def test_training_stops_if_the_loss_is_not_a_number():
+    model = make_model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+
+    with pytest.raises(RuntimeError, match="training loss became nan"):
+        train_one_epoch(model, make_batches(), lambda images: images * math.nan, optimizer, CPU)
+
+
+def test_predicting_does_not_change_the_model():
+    model = make_model().train()
+    before = copy_state(model)
+
+    predict(model, make_batches(), keep, CPU)
+
+    # This also covers the averages that batch norm saves.
+    assert all(torch.equal(before[name], value) for name, value in model.state_dict().items())
+
+
+def test_predictions_match_the_model():
+    model, batches = make_model(), make_batches(count=6)
+
+    result = predict(model, batches, keep, CPU)
+
+    images, labels = batches.dataset.tensors
+    with torch.no_grad():
+        scores = model.eval()(images)
+    assert result.labels == [0, 1, 0, 1, 0, 1]
+    assert result.probabilities == pytest.approx(torch.sigmoid(scores).tolist(), abs=1e-5)
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(scores, labels)
+    assert result.loss == pytest.approx(loss.item(), abs=1e-5)
+
+
+def fit_with_planned_scores(monkeypatch, planned, **settings):
+    """Run fit, but replace the validation AP of each epoch with a planned one."""
+    model = make_model()
+    planned_scores = iter(planned)
+    monkeypatch.setattr(train, "predict", lambda *_: Predictions([1], [0.5], 0.7))
+    monkeypatch.setattr(train, "average_precision", lambda *_: next(planned_scores))
+    epochs, weights = [], []
+
+    def after_epoch(result):
+        epochs.append(result.epoch)
+        weights.append(copy_state(model))
+
+    best = fit(
+        model, make_batches(4), make_batches(4), keep, Settings(**settings), CPU, after_epoch
+    )
+    return best, epochs, weights, model
+
+
+def test_stops_after_the_patience_runs_out(monkeypatch):
+    planned = [0.5, 0.8, 0.7, 0.8, 0.6, 0.9]
+
+    best, epochs, _, _ = fit_with_planned_scores(monkeypatch, planned, patience=3)
+
+    # Epoch 4 only equals the best, so epochs 3, 4 and 5 bring no improvement.
+    assert epochs == [1, 2, 3, 4, 5]
+    assert (best.epoch, best.validation_ap) == (2, 0.8)
+
+
+def test_improvement_restarts_the_patience(monkeypatch):
+    planned = [0.5, 0.4, 0.6, 0.5, 0.7, 0.6, 0.6]
+
+    best, epochs, _, _ = fit_with_planned_scores(monkeypatch, planned, patience=2)
+
+    assert epochs == [1, 2, 3, 4, 5, 6, 7]
+    assert best.epoch == 5
+
+
+def test_never_runs_longer_than_the_maximum(monkeypatch):
+    _, epochs, _, _ = fit_with_planned_scores(monkeypatch, [0.1, 0.2, 0.3, 0.4], max_epochs=3)
+
+    assert epochs == [1, 2, 3]
+
+
+def test_weights_of_the_best_epoch_are_put_back(monkeypatch):
+    _, _, weights, model = fit_with_planned_scores(monkeypatch, [0.5, 0.8, 0.7, 0.6], patience=2)
+
+    final = model.state_dict()
+    assert all(torch.equal(final[name], value) for name, value in weights[1].items())
+    assert not torch.equal(final["output.weight"], weights[3]["output.weight"])
+
+
+def test_learns_an_easy_difference_between_the_classes():
+    model = make_model()
+    settings = Settings(max_epochs=15, learning_rate=0.01)
+
+    best = fit(model, make_batches(24, shuffle=True), make_batches(24), keep, settings, CPU)
+
+    result = predict(model, make_batches(24), keep, CPU)
+    assert best.validation_ap == 1
+    landslides = [p for p, label in zip(result.probabilities, result.labels, strict=True) if label]
+    others = [p for p, label in zip(result.probabilities, result.labels, strict=True) if not label]
+    assert min(landslides) > max(others)
+
+
+@pytest.fixture
+def fake_project(tmp_path):
+    """Ten photos on disk. Two test photos are in the split but do not exist."""
+    random = np.random.default_rng(0)
+    rows = []
+    for i in range(12):
+        part = "training" if i < 6 else "validation" if i < 10 else "test"
+        name, label = ("landslide", 1) if i % 2 else ("non-landslide", 0)
+        rows.append(SplitRow(f"photo{i}", label, f"photo{i}", part))
+        for kind, shape in (("image", (20, 20, 3)), ("dem", (10, 10))):
+            folder = tmp_path / "data" / name / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            if part != "test":
+                pixels = random.integers(0, 256, shape, dtype=np.uint8)
+                assert cv2.imwrite(str(folder / f"photo{i}.png"), pixels)
+    save_split(rows, tmp_path / "split.csv")
+    return tmp_path
+
+
+def run_fake(project, name, **settings):
+    settings = Settings(max_epochs=2, batch_size=3, **settings)
+    return run(settings, CPU, project / "data", project / "split.csv", project / name)
+
+
+def test_a_run_saves_its_record_history_predictions_and_weights(fake_project):
+    record = run_fake(fake_project, "run")
+
+    folder = fake_project / "run"
+    saved = json.loads((folder / "record.json").read_text())
+    history = list(csv.DictReader((folder / "history.csv").open()))
+    rows = list(csv.DictReader((folder / "validation_predictions.csv").open()))
+    assert saved["status"] == "finished"
+    assert saved["validation"] == record["validation"]
+    assert [row["epoch"] for row in history] == ["1", "2"]
+    assert float(history[saved["best_epoch"] - 1]["validation_ap"]) == saved["validation"]["ap"]
+    assert [row["sample_id"] for row in rows] == ["photo6", "photo7", "photo8", "photo9"]
+    assert [row["label"] for row in rows] == ["0", "1", "0", "1"]
+
+    # The saved weights must give the saved predictions.
+    model = LandslideCNN()
+    model.load_state_dict(torch.load(folder / "weights.pt", weights_only=True))
+    _, photos = load_part(fake_project / "data", fake_project / "split.csv", "validation")
+    normalize = Normalization(**saved["normalization"])
+    result = predict(model, DataLoader(photos, 4), PrepareInput(normalize, "rgb_dem"), CPU)
+    assert result.probabilities == pytest.approx([float(row["probability"]) for row in rows])
+
+
+def test_same_seed_repeats_the_run_and_another_seed_does_not(fake_project):
+    def history(name, seed):
+        run_fake(fake_project, name, seed=seed)
+        rows = csv.DictReader((fake_project / name / "history.csv").open())
+        return [row["training_loss"] for row in rows]
+
+    first = history("first", 0)
+
+    assert history("again", 0) == first
+    assert history("other", 1) != first
+
+
+def test_training_photos_are_augmented_but_validation_photos_are_not(fake_project, monkeypatch):
+    augmented = {}
+
+    def remember(photos, transform=None):
+        augmented[len(photos)] = transform is not None
+        return StoredPhotos(photos, transform)
+
+    monkeypatch.setattr(train, "StoredPhotos", remember)
+    record = run_fake(fake_project, "run")
+
+    assert augmented == {6: True, 4: False}  # 6 training and 4 validation photos.
+    _, photos = load_part(fake_project / "data", fake_project / "split.csv", "training")
+    unchanged = measure_normalization(image for image, _ in photos)
+    assert record["normalization"]["averages"] == pytest.approx(unchanged.averages)
+
+
+def test_a_run_never_overwrites_another(fake_project):
+    (fake_project / "run").mkdir()
+
+    with pytest.raises(FileExistsError):
+        run_fake(fake_project, "run")
+
+
+def test_a_failed_run_keeps_a_record(fake_project, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(train, "fit", fail)
+    with pytest.raises(RuntimeError, match="stopped"):
+        run_fake(fake_project, "run")
+
+    assert json.loads((fake_project / "run" / "record.json").read_text())["status"] == "started"
+
+
+def test_the_test_photos_cannot_be_loaded(fake_project):
+    with pytest.raises(ValueError, match="must not open the 'test' photos"):
+        load_part(fake_project / "data", fake_project / "split.csv", "test")

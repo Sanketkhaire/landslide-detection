@@ -12,6 +12,7 @@ from landslide_detection.dataset import (
     IMAGE_SIZE,
     ImageLoadError,
     LandslideDataset,
+    StoredPhotos,
     load_pair,
     read_dem,
     read_rgb,
@@ -245,3 +246,27 @@ def test_transform_changes_the_image_but_not_the_label(tmp_path):
     assert torch.equal(plain[0][0], plain[0][0])
     assert torch.equal(changed[0][0], plain[0][0] + 1)
     assert changed[0][1].item() == 1
+
+
+def test_stored_photos_match_the_dataset_and_stay_unchanged():
+    images = [torch.full((4, 2, 2), float(i)) for i in range(20)]
+    dataset = [(image, torch.tensor(i % 2.0)) for i, image in enumerate(images)]
+
+    stored = StoredPhotos(dataset, transform=lambda image: image + 100)
+
+    assert len(stored) == 20
+    for _ in range(2):  # A second epoch must start from the original images again.
+        for i in range(20):
+            image, label = stored[i]
+            assert (image == i + 100).all()
+            assert label == i % 2
+
+
+def test_stored_photos_get_a_new_random_change_each_time():
+    changes = iter([1, 2])
+    stored = StoredPhotos(
+        [(torch.zeros(4, 2, 2), torch.tensor(1.0))], transform=lambda image: image + next(changes)
+    )
+
+    assert stored[0][0].max() == 1
+    assert stored[0][0].max() == 2
