@@ -34,6 +34,7 @@ from landslide_detection.transforms import TrainingAugmentation
 
 # Each version hides some channels: 0 red, 1 green, 2 blue, 3 DEM.
 HIDDEN_CHANNELS = {"rgb": (3,), "rgb_dem": (), "dem": (0, 1, 2)}
+SCHEDULES = ("constant", "cosine")
 
 
 @dataclass(frozen=True)
@@ -47,11 +48,13 @@ class Settings:
     batch_size: int = 32
     learning_rate: float = 0.001
     weight_decay: float = 0.0001
+    schedule: str = "constant"  # How the learning rate changes; see learning_rate_at.
 
 
 @dataclass(frozen=True)
 class EpochResult:
     epoch: int
+    learning_rate: float
     training_loss: float
     validation_loss: float
     validation_ap: float
@@ -76,6 +79,20 @@ class PrepareInput:
         images = self.normalize(images)  # A new tensor, so the original is safe.
         images[:, self.hidden] = 0
         return images
+
+
+def learning_rate_at(epoch: int, settings: Settings) -> float:
+    """Return the learning rate for one epoch, counting from 1.
+
+    "constant" never changes it. "cosine" starts at the full learning rate and
+    lowers it slowly, then faster, then slowly again until it is almost 0.
+    """
+    if settings.schedule == "constant":
+        return settings.learning_rate
+    if settings.schedule == "cosine":
+        finished = (epoch - 1) / settings.max_epochs  # Share of the run already done.
+        return settings.learning_rate * (1 + math.cos(math.pi * finished)) / 2
+    raise ValueError(f"Unknown schedule '{settings.schedule}'. Choose from {SCHEDULES}.")
 
 
 def train_one_epoch(
@@ -144,10 +161,14 @@ def fit(
     best, best_weights = None, None
     for epoch in range(1, settings.max_epochs + 1):
         start = time.perf_counter()
+        learning_rate = learning_rate_at(epoch, settings)
+        for group in optimizer.param_groups:
+            group["lr"] = learning_rate
         training_loss = train_one_epoch(model, training, prepare, optimizer, device)
         predictions = predict(model, validation, prepare, device)
         result = EpochResult(
             epoch=epoch,
+            learning_rate=learning_rate,
             training_loss=training_loss,
             validation_loss=predictions.loss,
             validation_ap=average_precision(predictions.labels, predictions.probabilities),
@@ -223,7 +244,7 @@ def run(
             writer.writerow(asdict(result))
             file.flush()  # Keeps the history even if a later epoch fails.
             print(
-                f"epoch {result.epoch:>2}  training loss {result.training_loss:.4f}  "
+                f"epoch {result.epoch:>2}  learning rate {result.learning_rate:.6f}  training loss {result.training_loss:.4f}  "
                 f"validation loss {result.validation_loss:.4f}  "
                 f"validation AP {result.validation_ap:.4f}  {result.seconds:.1f} s",
                 flush=True,
@@ -279,6 +300,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train the CNN once.")
     parser.add_argument("--version", choices=HIDDEN_CHANNELS, required=True)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--schedule", choices=SCHEDULES, default=Settings.schedule)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
     parser.add_argument(
@@ -288,8 +310,14 @@ def main() -> None:
     parser.add_argument("--output", type=Path, help="new folder for the results")
     options = parser.parse_args()
 
-    settings = Settings(options.version, options.seed, options.max_epochs)
-    output = options.output or Path("runs") / f"{settings.version}_seed{settings.seed}"
+    settings = Settings(
+        version=options.version,
+        seed=options.seed,
+        max_epochs=options.max_epochs,
+        schedule=options.schedule,
+    )
+    name = settings.version if settings.schedule == "constant" else f"{settings.version}_cosine"
+    output = options.output or Path("runs") / f"{name}_seed{settings.seed}"
     device = choose_device(options.device)
     record = run(settings, device, options.data, options.split, output)
 

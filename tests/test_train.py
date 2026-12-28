@@ -20,6 +20,7 @@ from landslide_detection.train import (
     PrepareInput,
     Settings,
     fit,
+    learning_rate_at,
     load_part,
     predict,
     run,
@@ -186,6 +187,46 @@ def test_weights_of_the_best_epoch_are_put_back(monkeypatch):
     final = model.state_dict()
     assert all(torch.equal(final[name], value) for name, value in weights[1].items())
     assert not torch.equal(final["output.weight"], weights[3]["output.weight"])
+
+
+def test_cosine_schedule_worked_out_by_hand():
+    settings = Settings(max_epochs=4, learning_rate=0.001, schedule="cosine")
+
+    rates = [learning_rate_at(epoch, settings) for epoch in (1, 2, 3, 4)]
+
+    # cos of 0, 45, 90 and 135 degrees is 1, 0.7071, 0 and -0.7071.
+    assert rates == pytest.approx([0.001, 0.000853553, 0.0005, 0.000146447], rel=1e-5)
+
+
+def test_constant_schedule_never_changes():
+    assert {learning_rate_at(epoch, Settings()) for epoch in range(1, 51)} == {0.001}
+
+
+def test_unknown_schedule_raises_an_error():
+    with pytest.raises(ValueError, match="Unknown schedule"):
+        learning_rate_at(1, Settings(schedule="cosin"))
+
+
+def test_each_epoch_trains_with_its_own_learning_rate(monkeypatch):
+    settings = Settings(max_epochs=4, schedule="cosine")
+    used, reported = [], []
+
+    def remember(model, batches, prepare, optimizer, device):
+        used.append(optimizer.param_groups[0]["lr"])
+        return 0.7
+
+    monkeypatch.setattr(train, "train_one_epoch", remember)
+    fit(
+        make_model(),
+        make_batches(4),
+        make_batches(4),
+        keep,
+        settings,
+        CPU,
+        lambda result: reported.append(result.learning_rate),
+    )
+
+    assert used == reported == [learning_rate_at(epoch, settings) for epoch in (1, 2, 3, 4)]
 
 
 def test_learns_an_easy_difference_between_the_classes():
