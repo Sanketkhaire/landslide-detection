@@ -9,9 +9,9 @@ from landslide_detection.model import LandslideCNN, make_block
 from landslide_detection.smoke import learning_step
 
 
-def make_model() -> LandslideCNN:
+def make_model(convolutions: int = 1) -> LandslideCNN:
     torch.manual_seed(0)
-    return LandslideCNN()
+    return LandslideCNN(convolutions)
 
 
 def make_images(count: int, size: int = 256) -> torch.Tensor:
@@ -28,8 +28,9 @@ def block_that_copies_its_input() -> torch.nn.Sequential:
     return block
 
 
-def test_each_block_halves_the_grid_and_doubles_the_channels():
-    model = make_model()
+@pytest.mark.parametrize("convolutions", [1, 2])
+def test_each_block_halves_the_grid_and_doubles_the_channels(convolutions):
+    model = make_model(convolutions)
     values = make_images(2)
     shapes = []
     for block in model.blocks:
@@ -54,6 +55,23 @@ def test_number_of_weights():
     total = sum(weight.numel() for weight in make_model().parameters())
 
     assert total == filters + batch_norm + linear == 389_441
+
+
+def test_number_of_weights_with_two_convolutions():
+    first = 4 * 9 * 32 + 32 * 9 * 64 + 64 * 9 * 128 + 128 * 9 * 256
+    second = 32 * 9 * 32 + 64 * 9 * 64 + 128 * 9 * 128 + 256 * 9 * 256
+    batch_norm = 2 * 2 * (32 + 64 + 128 + 256)
+    linear = 256 + 1
+
+    total = sum(weight.numel() for weight in make_model(2).parameters())
+
+    assert total == first + second + batch_norm + linear == 1_173_761
+
+
+def test_layers_of_a_block_with_two_convolutions():
+    names = [type(layer).__name__ for layer in make_block(4, 32, convolutions=2)]
+
+    assert names == ["Conv2d", "BatchNorm2d", "ReLU"] * 2 + ["MaxPool2d"]
 
 
 def test_block_matches_the_example_worked_out_by_hand():
@@ -104,8 +122,9 @@ def test_other_images_do_not_change_a_score_during_evaluation():
         assert torch.allclose(model(images)[:1], model(images[:1]), atol=1e-5)
 
 
-def test_one_learning_step_reaches_every_weight():
-    model = make_model()
+@pytest.mark.parametrize("convolutions", [1, 2])
+def test_one_learning_step_reaches_every_weight(convolutions):
+    model = make_model(convolutions)
     labels = torch.tensor([0.0, 1.0, 0.0, 1.0])
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.0001)
 

@@ -49,6 +49,7 @@ class Settings:
     learning_rate: float = 0.001
     weight_decay: float = 0.0001
     schedule: str = "constant"  # How the learning rate changes; see learning_rate_at.
+    convolutions: int = 1  # In each block of the model.
 
 
 @dataclass(frozen=True)
@@ -231,7 +232,7 @@ def run(
     # The seed fixes the starting weights, the photo order and the augmentation.
     # Every version uses the same ones, so only the input channels differ.
     torch.manual_seed(settings.seed)
-    model = LandslideCNN().to(device)
+    model = LandslideCNN(settings.convolutions).to(device)
     training = DataLoader(training_photos, settings.batch_size, shuffle=True)
     validation = DataLoader(validation_photos, settings.batch_size, shuffle=False)
     prepare = PrepareInput(normalize, settings.version)
@@ -280,6 +281,16 @@ def run(
     return record
 
 
+def run_name(settings: Settings) -> str:
+    """Name a run after its version, its seed and every setting that is not the default."""
+    changes = [
+        f"{name}-{value}"
+        for name, value in asdict(settings).items()
+        if name not in ("version", "seed") and value != getattr(Settings, name)
+    ]
+    return "_".join([settings.version, *changes, f"seed{settings.seed}"])
+
+
 def _save_json(content: dict, path: Path) -> None:
     path.write_text(json.dumps(content, indent=2) + "\n")
 
@@ -301,6 +312,7 @@ def main() -> None:
     parser.add_argument("--version", choices=HIDDEN_CHANNELS, required=True)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--schedule", choices=SCHEDULES, default=Settings.schedule)
+    parser.add_argument("--convolutions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
     parser.add_argument(
@@ -315,9 +327,9 @@ def main() -> None:
         seed=options.seed,
         max_epochs=options.max_epochs,
         schedule=options.schedule,
+        convolutions=options.convolutions,
     )
-    name = settings.version if settings.schedule == "constant" else f"{settings.version}_cosine"
-    output = options.output or Path("runs") / f"{name}_seed{settings.seed}"
+    output = options.output or Path("runs") / run_name(settings)
     device = choose_device(options.device)
     record = run(settings, device, options.data, options.split, output)
 

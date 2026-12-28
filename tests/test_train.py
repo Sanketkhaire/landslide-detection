@@ -24,6 +24,7 @@ from landslide_detection.train import (
     load_part,
     predict,
     run,
+    run_name,
     train_one_epoch,
 )
 
@@ -287,6 +288,20 @@ def test_a_run_saves_its_record_history_predictions_and_weights(fake_project):
     normalize = Normalization(**saved["normalization"])
     result = predict(model, DataLoader(photos, 4), PrepareInput(normalize, "rgb_dem"), CPU)
     assert result.probabilities == pytest.approx([float(row["probability"]) for row in rows])
+
+
+def test_a_run_uses_the_chosen_number_of_convolutions(fake_project):
+    record = run_fake(fake_project, "run", convolutions=2)
+
+    weights = torch.load(fake_project / "run" / "weights.pt", weights_only=True)
+    LandslideCNN(2).load_state_dict(weights)  # Raises an error if the layers differ.
+    assert record["settings"]["convolutions"] == 2
+
+
+def test_run_names_show_every_changed_setting():
+    assert run_name(Settings()) == "rgb_dem_seed0"
+    changed = Settings(version="rgb", seed=1, convolutions=2, max_epochs=5)
+    assert run_name(changed) == "rgb_max_epochs-5_convolutions-2_seed1"
 
 
 def test_same_seed_repeats_the_run_and_another_seed_does_not(fake_project):
