@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader
 from landslide_detection.dataset import LandslideDataset, StoredPhotos
 from landslide_detection.device import DEVICE_NAMES, choose_device
 from landslide_detection.metrics import average_precision, best_cutoff, count_answers
-from landslide_detection.model import LandslideCNN
+from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
 from landslide_detection.split import SplitRow, file_hash, find_pairs, load_split
 from landslide_detection.transforms import TrainingAugmentation
@@ -35,6 +35,7 @@ from landslide_detection.transforms import TrainingAugmentation
 # Each version hides some channels: 0 red, 1 green, 2 blue, 3 DEM.
 HIDDEN_CHANNELS = {"rgb": (3,), "rgb_dem": (), "dem": (0, 1, 2)}
 SCHEDULES = ("constant", "cosine")
+MODELS = {"shared": LandslideCNN, "separate": SeparateDemCNN}  # How the DEM is read.
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,7 @@ class Settings:
     weight_decay: float = 0.0001
     schedule: str = "constant"  # How the learning rate changes; see learning_rate_at.
     convolutions: int = 1  # In each block of the model.
+    dem_path: str = "shared"  # Read with the photo, or in its own path; see MODELS.
 
 
 @dataclass(frozen=True)
@@ -232,7 +234,7 @@ def run(
     # The seed fixes the starting weights, the photo order and the augmentation.
     # Every version uses the same ones, so only the input channels differ.
     torch.manual_seed(settings.seed)
-    model = LandslideCNN(settings.convolutions).to(device)
+    model = MODELS[settings.dem_path](settings.convolutions).to(device)
     training = DataLoader(training_photos, settings.batch_size, shuffle=True)
     validation = DataLoader(validation_photos, settings.batch_size, shuffle=False)
     prepare = PrepareInput(normalize, settings.version)
@@ -313,6 +315,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--schedule", choices=SCHEDULES, default=Settings.schedule)
     parser.add_argument("--convolutions", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--dem-path", choices=MODELS, default=Settings.dem_path)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
     parser.add_argument(
@@ -328,6 +331,7 @@ def main() -> None:
         max_epochs=options.max_epochs,
         schedule=options.schedule,
         convolutions=options.convolutions,
+        dem_path=options.dem_path,
     )
     output = options.output or Path("runs") / run_name(settings)
     device = choose_device(options.device)

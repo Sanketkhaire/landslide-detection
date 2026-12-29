@@ -12,7 +12,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from landslide_detection import train
 from landslide_detection.dataset import StoredPhotos
-from landslide_detection.model import LandslideCNN
+from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
 from landslide_detection.split import SplitRow, save_split
 from landslide_detection.train import (
@@ -298,8 +298,17 @@ def test_a_run_uses_the_chosen_number_of_convolutions(fake_project):
     assert record["settings"]["convolutions"] == 2
 
 
+def test_a_run_uses_the_chosen_dem_path(fake_project):
+    record = run_fake(fake_project, "run", dem_path="separate")
+
+    weights = torch.load(fake_project / "run" / "weights.pt", weights_only=True)
+    SeparateDemCNN().load_state_dict(weights)  # Raises an error if the layers differ.
+    assert record["settings"]["dem_path"] == "separate"
+
+
 def test_run_names_show_every_changed_setting():
     assert run_name(Settings()) == "rgb_dem_seed0"
+    assert run_name(Settings(dem_path="separate")) == "rgb_dem_dem_path-separate_seed0"
     changed = Settings(version="rgb", seed=1, convolutions=2, max_epochs=5)
     assert run_name(changed) == "rgb_max_epochs-5_convolutions-2_seed1"
 
