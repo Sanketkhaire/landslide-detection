@@ -18,6 +18,8 @@ IMAGENET_WEIGHTS = ConvNeXt_Tiny_Weights.IMAGENET1K_V1
 IMAGENET_AVERAGES = tuple(255 * value for value in (0.485, 0.456, 0.406))
 IMAGENET_SPREADS = tuple(255 * value for value in (0.229, 0.224, 0.225))
 
+DEM_STARTS = ("zero", "photo")  # Starting weights of the DEM; see add_dem_channel.
+
 
 class LandslideConvNeXt(nn.Module):
     """ConvNeXt-Tiny with a fourth input channel and one landslide score.
@@ -25,10 +27,10 @@ class LandslideConvNeXt(nn.Module):
     With frozen=True only the last layer learns; everything else stays as it is.
     """
 
-    def __init__(self, pretrained: bool = True, frozen: bool = False):
+    def __init__(self, pretrained: bool = True, frozen: bool = False, dem_start: str = "zero"):
         super().__init__()
         network = convnext_tiny(weights=IMAGENET_WEIGHTS if pretrained else None)
-        add_dem_channel(network)
+        add_dem_channel(network, dem_start)
         self.features = network.features  # [B, 4, 256, 256] becomes [B, 768, 8, 8].
         self.normalize, self.flatten, old_output = network.classifier
         # The old layer gives 1,000 ImageNet scores. We need one landslide score.
@@ -54,17 +56,23 @@ class LandslideConvNeXt(nn.Module):
         return self
 
 
-def add_dem_channel(network: nn.Module) -> None:
+def add_dem_channel(network: nn.Module, start: str = "zero") -> None:
     """Let the first layer read four channels instead of three.
 
-    The new DEM weights start at zero, so the model first ignores the DEM and
-    behaves exactly like the original. Training can then change them.
+    "zero": the DEM weights start at 0, so the model first ignores the DEM and
+    behaves exactly like the original. With small steps they stay close to 0.
+    "photo": they start as the average of the red, green and blue weights, so
+    the model reads the DEM like a gray photo from the first step.
     """
+    if start not in DEM_STARTS:
+        raise ValueError(f"Unknown DEM start '{start}'. Choose from {DEM_STARTS}.")
     old = network.features[0][0]
     new = nn.Conv2d(4, old.out_channels, old.kernel_size, old.stride)
     with torch.no_grad():
         new.weight.zero_()
         new.weight[:, :3] = old.weight
+        if start == "photo":
+            new.weight[:, 3] = old.weight.mean(dim=1)
         new.bias.copy_(old.bias)
     network.features[0][0] = new
 

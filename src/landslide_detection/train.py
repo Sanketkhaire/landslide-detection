@@ -14,22 +14,23 @@ import csv
 import json
 import math
 import platform
+import random
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from landslide_detection.dataset import TERRAIN_FORMS, LandslideDataset, StoredPhotos
 from landslide_detection.device import DEVICE_NAMES, choose_device
 from landslide_detection.metrics import average_precision, best_cutoff, count_answers
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
-from landslide_detection.pretrained import LandslideConvNeXt, use_imagenet_colors
+from landslide_detection.pretrained import DEM_STARTS, LandslideConvNeXt, use_imagenet_colors
 from landslide_detection.split import SplitRow, file_hash, find_pairs, load_split
 from landslide_detection.transforms import TrainingAugmentation
 
@@ -57,6 +58,8 @@ class Settings:
     dem_path: str = "shared"  # Read with the photo, or in its own path; see MODELS.
     terrain: str = "height"  # What the DEM channel holds; see TERRAIN_FORMS.
     network: str = "custom"  # See NETWORKS. ConvNeXt ignores convolutions and dem_path.
+    dem_start: str = "zero"  # Only for ConvNeXt; see DEM_STARTS.
+    training_share: float = 1.0  # Use only this share of the training photos.
 
 
 @dataclass(frozen=True)
@@ -92,12 +95,15 @@ class PrepareInput:
 def make_model(settings: Settings) -> nn.Module:
     """Create the chosen model with its starting weights."""
     if settings.network == "custom":
+        if settings.dem_start != "zero":
+            raise ValueError("Only ConvNeXt has a DEM start")
         return MODELS[settings.dem_path](settings.convolutions)
     if settings.network not in NETWORKS:
         raise ValueError(f"Unknown network '{settings.network}'. Choose from {NETWORKS}.")
     return LandslideConvNeXt(
         pretrained=settings.network != "convnext_random",
         frozen=settings.network == "convnext_frozen",
+        dem_start=settings.dem_start,
     )
 
 
@@ -219,6 +225,23 @@ def load_part(
     return rows, dataset
 
 
+def choose_photos(labels: Sequence[int], share: float, seed: int) -> list[int]:
+    """Choose the positions of a random share of the photos, in their old order.
+
+    Each class is reduced separately, so the landslide share stays the same. With
+    the same seed, a smaller share only contains photos of the larger one.
+    """
+    if not 0 < share <= 1:
+        raise ValueError(f"The training share must be above 0 and at most 1, got {share}")
+    generator = random.Random(seed)
+    chosen = []
+    for label in (0, 1):
+        positions = [i for i, value in enumerate(labels) if value == label]
+        generator.shuffle(positions)
+        chosen += positions[: max(1, round(len(positions) * share))]
+    return sorted(chosen)
+
+
 def run(
     settings: Settings,
     device: torch.device,
@@ -241,11 +264,20 @@ def run(
     _save_json(record, output / "record.json")
     start = time.perf_counter()
 
-    _, training_files = load_part(data_folder, split_file, "training", settings.terrain)
+    training_rows, training_files = load_part(
+        data_folder, split_file, "training", settings.terrain
+    )
+    chosen = choose_photos(
+        [row.label for row in training_rows], settings.training_share, settings.seed
+    )
+    with (output / "training_photos.csv").open("w", newline="") as file:
+        writer = csv.writer(file, lineterminator="\n")
+        writer.writerow(("sample_id", "label"))
+        writer.writerows((training_rows[i].sample_id, training_rows[i].label) for i in chosen)
     validation_rows, validation_files = load_part(
         data_folder, split_file, "validation", settings.terrain
     )
-    training_photos = StoredPhotos(training_files, TrainingAugmentation())
+    training_photos = StoredPhotos(Subset(training_files, chosen), TrainingAugmentation())
     validation_photos = StoredPhotos(validation_files)
     normalize = measure_normalization(training_photos.images)  # Without augmentation.
     if settings.network != "custom":
@@ -339,6 +371,8 @@ def main() -> None:
     parser.add_argument("--dem-path", choices=MODELS, default=Settings.dem_path)
     parser.add_argument("--terrain", choices=TERRAIN_FORMS, default=Settings.terrain)
     parser.add_argument("--network", choices=NETWORKS, default=Settings.network)
+    parser.add_argument("--dem-start", choices=DEM_STARTS, default=Settings.dem_start)
+    parser.add_argument("--training-share", type=float, default=Settings.training_share)
     parser.add_argument("--learning-rate", type=float, default=Settings.learning_rate)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
@@ -358,6 +392,8 @@ def main() -> None:
         dem_path=options.dem_path,
         terrain=options.terrain,
         network=options.network,
+        dem_start=options.dem_start,
+        training_share=options.training_share,
         learning_rate=options.learning_rate,
     )
     output = options.output or Path("runs") / run_name(settings)

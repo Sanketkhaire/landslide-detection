@@ -8,6 +8,7 @@ from torchvision.models import convnext_tiny
 from landslide_detection import pretrained
 from landslide_detection.normalization import Normalization
 from landslide_detection.pretrained import (
+    DEM_STARTS,
     IMAGENET_WEIGHTS,
     LandslideConvNeXt,
     add_dem_channel,
@@ -60,6 +61,47 @@ def test_new_channel_keeps_the_photo_part_and_starts_without_the_dem():
     assert torch.allclose(network(images), expected, atol=1e-5)
     images[:, 3] = 100  # A different DEM changes nothing yet.
     assert torch.allclose(network(images), expected, atol=1e-5)
+
+
+def test_dem_weights_can_start_as_the_average_of_the_photo_weights():
+    torch.manual_seed(0)
+    network = convnext_tiny().eval()
+    red, green, blue = network.features[0][0].weight.detach().clone().unbind(dim=1)
+    images = make_images()
+    images[:, 3] = 0
+    expected = network(images[:, :3])
+
+    add_dem_channel(network, "photo")
+
+    weights = network.features[0][0].weight
+    assert torch.allclose(weights[:, 3], (red + green + blue) / 3)
+    assert torch.equal(weights[:, :3], torch.stack([red, green, blue], dim=1))
+    assert torch.allclose(network(images), expected, atol=1e-5)  # An empty DEM adds nothing.
+    images[:, 3] = 1
+    assert not torch.allclose(network(images), expected, atol=1e-2)
+
+
+def test_unknown_dem_start_raises_an_error():
+    with pytest.raises(ValueError, match="Unknown DEM start 'gray'"):
+        LandslideConvNeXt(pretrained=False, dem_start="gray")
+
+
+def test_dem_start_does_not_change_photo_only_training():
+    """Photo-only runs fill the DEM channel with zeros, so both starts must be equal."""
+    images = make_images()
+    images[:, 3] = 0
+    results = []
+    for start in DEM_STARTS:
+        torch.manual_seed(0)
+        model = LandslideConvNeXt(pretrained=False, dem_start=start)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=0.001)
+        for _ in range(2):
+            optimizer.zero_grad()
+            nn.BCEWithLogitsLoss()(model(images), torch.tensor([0.0, 1.0])).backward()
+            optimizer.step()
+        results.append(model.eval()(images))
+
+    assert torch.equal(results[0], results[1])
 
 
 def test_scores_match_the_original_network_except_for_the_last_layer():

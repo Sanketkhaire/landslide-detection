@@ -16,12 +16,13 @@ from landslide_detection.dataset import TERRAIN_FORMS, StoredPhotos, load_pair
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
 from landslide_detection.pairing import ImagePair
-from landslide_detection.pretrained import LandslideConvNeXt
+from landslide_detection.pretrained import DEM_STARTS, LandslideConvNeXt
 from landslide_detection.split import SplitRow, save_split
 from landslide_detection.train import (
     Predictions,
     PrepareInput,
     Settings,
+    choose_photos,
     fit,
     learning_rate_at,
     load_part,
@@ -350,8 +351,8 @@ def test_command_line_options_reach_the_run(monkeypatch):
     monkeypatch.setattr(train, "run", remember)
     options = (
         "--version dem --seed 3 --schedule cosine --convolutions 2 --dem-path separate "
-        "--terrain steepness --network convnext --learning-rate 0.0001 --max-epochs 4 "
-        "--device cpu"
+        "--terrain steepness --network convnext --dem-start photo --training-share 0.1 "
+        "--learning-rate 0.0001 --max-epochs 4 --device cpu"
     )
     monkeypatch.setattr("sys.argv", ["train", *options.split()])
     train.main()
@@ -364,6 +365,8 @@ def test_command_line_options_reach_the_run(monkeypatch):
         dem_path="separate",
         terrain="steepness",
         network="convnext",
+        dem_start="photo",
+        training_share=0.1,
         learning_rate=0.0001,
         max_epochs=4,
     )
@@ -381,9 +384,14 @@ def test_command_line_options_reach_the_run(monkeypatch):
 def test_each_network_name_gives_the_right_model(monkeypatch, network, pretrained, frozen):
     monkeypatch.setattr(train, "LandslideConvNeXt", lambda **options: options)
 
-    options = train.make_model(Settings(network=network))
+    for start in DEM_STARTS:
+        options = train.make_model(Settings(network=network, dem_start=start))
+        assert options == {"pretrained": pretrained, "frozen": frozen, "dem_start": start}
 
-    assert options == {"pretrained": pretrained, "frozen": frozen}
+
+def test_our_own_cnn_has_no_dem_start():
+    with pytest.raises(ValueError, match="Only ConvNeXt has a DEM start"):
+        train.make_model(Settings(dem_start="photo"))
 
 
 def test_unknown_network_raises_an_error():
@@ -403,6 +411,63 @@ def test_a_convnext_run_uses_imagenet_colors_and_saves_its_weights(fake_project)
     LandslideConvNeXt(pretrained=False).load_state_dict(weights)
 
 
+def test_a_smaller_share_keeps_the_landslide_share():
+    labels = [1, 0, 0, 0] * 50  # 50 landslides and 150 others.
+
+    chosen = choose_photos(labels, 0.1, seed=0)
+
+    assert sum(labels[i] for i in chosen) == 5
+    assert len(chosen) == len(set(chosen)) == 20
+    assert chosen == sorted(chosen)
+
+
+def test_the_seed_decides_which_photos_are_chosen():
+    labels = [1, 0, 0, 0] * 50
+
+    assert choose_photos(labels, 0.1, seed=3) == choose_photos(labels, 0.1, seed=3)
+    assert choose_photos(labels, 0.1, seed=3) != choose_photos(labels, 0.1, seed=4)
+    assert set(choose_photos(labels, 0.05, seed=3)) < set(choose_photos(labels, 0.1, seed=3))
+
+
+def test_the_full_share_keeps_every_photo_and_a_tiny_one_keeps_both_classes():
+    assert choose_photos([0, 1, 0, 1, 0], 1.0, seed=5) == [0, 1, 2, 3, 4]
+    tiny = choose_photos([0, 1, 0, 1, 0], 0.01, seed=5)
+    assert sorted([0, 1, 0, 1, 0][i] for i in tiny) == [0, 1]
+
+
+@pytest.mark.parametrize("share", [0, -0.1, 1.1, math.nan])
+def test_an_impossible_share_raises_an_error(share):
+    with pytest.raises(ValueError, match="training share must be above 0"):
+        choose_photos([0, 1], share, seed=0)
+
+
+@pytest.mark.parametrize("version", ["rgb", "rgb_dem"])
+def test_a_run_trains_only_on_the_chosen_photos(fake_project, monkeypatch, version):
+    trained_on = []
+    original = train.train_one_epoch
+
+    def remember(model, batches, *others):
+        trained_on.extend(batches.dataset.images)
+        return original(model, batches, *others)
+
+    monkeypatch.setattr(train, "train_one_epoch", remember)
+    record = run_fake(fake_project, "run", version=version, training_share=0.34, seed=1)
+
+    rows, photos = load_part(fake_project / "data", fake_project / "split.csv", "training")
+    chosen = choose_photos([row.label for row in rows], 0.34, seed=1)
+    images = [photos[i][0] for i in chosen]
+    assert len(images) == 2  # One of the 3 photos in each class.
+    assert len(trained_on) == 4  # The same two photos in both epochs.
+    assert all(torch.equal(a, b) for a, b in zip(trained_on, images * 2, strict=True))
+    measured = measure_normalization(images)
+    assert record["normalization"]["averages"] == pytest.approx(measured.averages)
+    saved = list(csv.DictReader((fake_project / "run" / "training_photos.csv").open()))
+    assert [row["sample_id"] for row in saved] == [rows[i].sample_id for i in chosen]
+    assert [row["label"] for row in saved] == [str(rows[i].label) for i in chosen]
+    predictions = (fake_project / "run" / "validation_predictions.csv").read_text()
+    assert len(predictions.splitlines()) == 5  # All 4 validation photos are still used.
+
+
 def test_run_names_show_every_changed_setting():
     assert run_name(Settings()) == "rgb_dem_seed0"
     assert run_name(Settings(dem_path="separate")) == "rgb_dem_dem_path-separate_seed0"
@@ -410,6 +475,8 @@ def test_run_names_show_every_changed_setting():
     assert run_name(steep) == "dem_convolutions-2_terrain-steepness_seed0"
     changed = Settings(version="rgb", seed=1, convolutions=2, max_epochs=5)
     assert run_name(changed) == "rgb_max_epochs-5_convolutions-2_seed1"
+    few = Settings(network="convnext", dem_start="photo", training_share=0.05)
+    assert run_name(few) == "rgb_dem_network-convnext_dem_start-photo_training_share-0.05_seed0"
 
 
 def test_same_seed_repeats_the_run_and_another_seed_does_not(fake_project):
