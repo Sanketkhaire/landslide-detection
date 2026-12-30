@@ -16,6 +16,7 @@ from landslide_detection.dataset import TERRAIN_FORMS, StoredPhotos, load_pair
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
 from landslide_detection.pairing import ImagePair
+from landslide_detection.pretrained import LandslideConvNeXt
 from landslide_detection.split import SplitRow, save_split
 from landslide_detection.train import (
     Predictions,
@@ -349,7 +350,8 @@ def test_command_line_options_reach_the_run(monkeypatch):
     monkeypatch.setattr(train, "run", remember)
     options = (
         "--version dem --seed 3 --schedule cosine --convolutions 2 --dem-path separate "
-        "--terrain steepness --max-epochs 4 --device cpu"
+        "--terrain steepness --network convnext --learning-rate 0.0001 --max-epochs 4 "
+        "--device cpu"
     )
     monkeypatch.setattr("sys.argv", ["train", *options.split()])
     train.main()
@@ -361,9 +363,44 @@ def test_command_line_options_reach_the_run(monkeypatch):
         convolutions=2,
         dem_path="separate",
         terrain="steepness",
+        network="convnext",
+        learning_rate=0.0001,
         max_epochs=4,
     )
     assert received == [(expected, "cpu", Path("runs") / run_name(expected))]
+
+
+@pytest.mark.parametrize(
+    ("network", "pretrained", "frozen"),
+    [
+        ("convnext", True, False),
+        ("convnext_frozen", True, True),
+        ("convnext_random", False, False),
+    ],
+)
+def test_each_network_name_gives_the_right_model(monkeypatch, network, pretrained, frozen):
+    monkeypatch.setattr(train, "LandslideConvNeXt", lambda **options: options)
+
+    options = train.make_model(Settings(network=network))
+
+    assert options == {"pretrained": pretrained, "frozen": frozen}
+
+
+def test_unknown_network_raises_an_error():
+    with pytest.raises(ValueError, match="Unknown network 'resnet'"):
+        train.make_model(Settings(network="resnet"))
+
+
+def test_a_convnext_run_uses_imagenet_colors_and_saves_its_weights(fake_project):
+    record = run_fake(fake_project, "run", network="convnext_random")
+
+    _, photos = load_part(fake_project / "data", fake_project / "split.csv", "training")
+    measured = measure_normalization(image for image, _ in photos)
+    averages = record["normalization"]["averages"]
+    assert averages[:3] == pytest.approx([123.675, 116.28, 103.53])
+    assert averages[3] == pytest.approx(measured.averages[3])
+    weights = torch.load(fake_project / "run" / "weights.pt", weights_only=True)
+    LandslideConvNeXt(pretrained=False).load_state_dict(weights)
 
 
 def test_run_names_show_every_changed_setting():

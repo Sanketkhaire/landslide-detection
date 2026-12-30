@@ -29,6 +29,7 @@ from landslide_detection.device import DEVICE_NAMES, choose_device
 from landslide_detection.metrics import average_precision, best_cutoff, count_answers
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
+from landslide_detection.pretrained import LandslideConvNeXt, use_imagenet_colors
 from landslide_detection.split import SplitRow, file_hash, find_pairs, load_split
 from landslide_detection.transforms import TrainingAugmentation
 
@@ -36,6 +37,8 @@ from landslide_detection.transforms import TrainingAugmentation
 HIDDEN_CHANNELS = {"rgb": (3,), "rgb_dem": (), "dem": (0, 1, 2)}
 SCHEDULES = ("constant", "cosine")
 MODELS = {"shared": LandslideCNN, "separate": SeparateDemCNN}  # How the DEM is read.
+# Our own CNN, or ConvNeXt-Tiny: fine-tuned, with frozen layers, or from random weights.
+NETWORKS = ("custom", "convnext", "convnext_frozen", "convnext_random")
 
 
 @dataclass(frozen=True)
@@ -53,6 +56,7 @@ class Settings:
     convolutions: int = 1  # In each block of the model.
     dem_path: str = "shared"  # Read with the photo, or in its own path; see MODELS.
     terrain: str = "height"  # What the DEM channel holds; see TERRAIN_FORMS.
+    network: str = "custom"  # See NETWORKS. ConvNeXt ignores convolutions and dem_path.
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,18 @@ class PrepareInput:
         images = self.normalize(images)  # A new tensor, so the original is safe.
         images[:, self.hidden] = 0
         return images
+
+
+def make_model(settings: Settings) -> nn.Module:
+    """Create the chosen model with its starting weights."""
+    if settings.network == "custom":
+        return MODELS[settings.dem_path](settings.convolutions)
+    if settings.network not in NETWORKS:
+        raise ValueError(f"Unknown network '{settings.network}'. Choose from {NETWORKS}.")
+    return LandslideConvNeXt(
+        pretrained=settings.network != "convnext_random",
+        frozen=settings.network == "convnext_frozen",
+    )
 
 
 def learning_rate_at(epoch: int, settings: Settings) -> float:
@@ -232,12 +248,14 @@ def run(
     training_photos = StoredPhotos(training_files, TrainingAugmentation())
     validation_photos = StoredPhotos(validation_files)
     normalize = measure_normalization(training_photos.images)  # Without augmentation.
+    if settings.network != "custom":
+        normalize = use_imagenet_colors(normalize)
     record["normalization"] = asdict(normalize)
 
     # The seed fixes the starting weights, the photo order and the augmentation.
     # Every version uses the same ones, so only the input channels differ.
     torch.manual_seed(settings.seed)
-    model = MODELS[settings.dem_path](settings.convolutions).to(device)
+    model = make_model(settings).to(device)
     training = DataLoader(training_photos, settings.batch_size, shuffle=True)
     validation = DataLoader(validation_photos, settings.batch_size, shuffle=False)
     prepare = PrepareInput(normalize, settings.version)
@@ -320,6 +338,8 @@ def main() -> None:
     parser.add_argument("--convolutions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--dem-path", choices=MODELS, default=Settings.dem_path)
     parser.add_argument("--terrain", choices=TERRAIN_FORMS, default=Settings.terrain)
+    parser.add_argument("--network", choices=NETWORKS, default=Settings.network)
+    parser.add_argument("--learning-rate", type=float, default=Settings.learning_rate)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
     parser.add_argument(
@@ -337,6 +357,8 @@ def main() -> None:
         convolutions=options.convolutions,
         dem_path=options.dem_path,
         terrain=options.terrain,
+        network=options.network,
+        learning_rate=options.learning_rate,
     )
     output = options.output or Path("runs") / run_name(settings)
     device = choose_device(options.device)
