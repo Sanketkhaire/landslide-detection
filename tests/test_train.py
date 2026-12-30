@@ -3,6 +3,7 @@
 import csv
 import json
 import math
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -11,9 +12,10 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from landslide_detection import train
-from landslide_detection.dataset import StoredPhotos
+from landslide_detection.dataset import StoredPhotos, load_pair
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
+from landslide_detection.pairing import ImagePair
 from landslide_detection.split import SplitRow, save_split
 from landslide_detection.train import (
     Predictions,
@@ -306,9 +308,69 @@ def test_a_run_uses_the_chosen_dem_path(fake_project):
     assert record["settings"]["dem_path"] == "separate"
 
 
+def test_a_run_uses_the_chosen_terrain_for_both_parts(fake_project):
+    record = run_fake(fake_project, "run", version="dem", terrain="steepness")
+
+    def load(part):
+        _, photos = load_part(
+            fake_project / "data", fake_project / "split.csv", part, terrain="steepness"
+        )
+        return photos
+
+    normalize = measure_normalization(image for image, _ in load("training"))
+    assert record["normalization"]["averages"] == pytest.approx(normalize.averages)
+    model = LandslideCNN()
+    model.load_state_dict(torch.load(fake_project / "run" / "weights.pt", weights_only=True))
+    prepare = PrepareInput(normalize, "dem")
+    result = predict(model, DataLoader(load("validation"), 4), prepare, CPU)
+    rows = csv.DictReader((fake_project / "run" / "validation_predictions.csv").open())
+    assert result.probabilities == pytest.approx([float(row["probability"]) for row in rows])
+    assert record["settings"]["terrain"] == "steepness"
+
+
+def test_each_part_is_loaded_with_the_chosen_terrain(fake_project):
+    folder = fake_project / "data" / "non-landslide"
+    pair = ImagePair("photo0", folder / "image" / "photo0.png", folder / "dem" / "photo0.png")
+
+    for terrain in ("height", "steepness"):
+        _, photos = load_part(
+            fake_project / "data", fake_project / "split.csv", "training", terrain
+        )
+        assert torch.equal(photos[0][0], load_pair(pair, terrain=terrain))
+
+
+def test_command_line_options_reach_the_run(monkeypatch):
+    received = []
+
+    def remember(settings, device, data, split, output):
+        received.append((settings, str(device), output))
+        return {"best_epoch": 1, "seconds": 1, "validation": {}}
+
+    monkeypatch.setattr(train, "run", remember)
+    options = (
+        "--version dem --seed 3 --schedule cosine --convolutions 2 --dem-path separate "
+        "--terrain steepness --max-epochs 4 --device cpu"
+    )
+    monkeypatch.setattr("sys.argv", ["train", *options.split()])
+    train.main()
+
+    expected = Settings(
+        version="dem",
+        seed=3,
+        schedule="cosine",
+        convolutions=2,
+        dem_path="separate",
+        terrain="steepness",
+        max_epochs=4,
+    )
+    assert received == [(expected, "cpu", Path("runs") / run_name(expected))]
+
+
 def test_run_names_show_every_changed_setting():
     assert run_name(Settings()) == "rgb_dem_seed0"
     assert run_name(Settings(dem_path="separate")) == "rgb_dem_dem_path-separate_seed0"
+    steep = Settings(version="dem", convolutions=2, terrain="steepness")
+    assert run_name(steep) == "dem_convolutions-2_terrain-steepness_seed0"
     changed = Settings(version="rgb", seed=1, convolutions=2, max_epochs=5)
     assert run_name(changed) == "rgb_max_epochs-5_convolutions-2_seed1"
 

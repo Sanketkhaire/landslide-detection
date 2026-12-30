@@ -17,6 +17,7 @@ from landslide_detection.dataset import (
     read_dem,
     read_rgb,
     resize,
+    steepness,
     stretch,
 )
 from landslide_detection.pairing import ImagePair
@@ -179,6 +180,61 @@ def test_extra_dem_steps_do_not_change_the_photo(tmp_path):
     assert cv2.imwrite(str(pair.rgb_path), photo)
 
     assert torch.equal(load_pair(pair)[:3], resize(photo, IMAGE_SIZE))
+
+
+def test_steepness_worked_out_by_hand():
+    down, right = torch.meshgrid(torch.arange(5.0), torch.arange(6.0), indexing="ij")
+    hill = 100 + 4 * down + 3 * right
+
+    # Each step changes the height by 4 downward and 3 to the right: √(4² + 3²) = 5.
+    assert torch.allclose(steepness(hill), torch.full((5, 6), 5.0))
+
+
+def test_steepness_turns_and_flips_with_the_ground():
+    dem = torch.rand(8, 8, generator=torch.Generator().manual_seed(0))
+
+    assert torch.allclose(steepness(dem.rot90()), steepness(dem).rot90())
+    assert torch.allclose(steepness(dem.flip(1)), steepness(dem).flip(1))
+
+
+def test_an_even_hill_is_equally_steep_everywhere(tmp_path):
+    hill = np.tile(np.arange(48) * 1000, (48, 1))
+
+    channel = load_pair(make_pair(tmp_path, hill, np.uint16), terrain="steepness")[3]
+
+    # From 0 to 255 in 47 steps. The edges must not look flatter than the middle.
+    assert torch.allclose(channel, torch.full((IMAGE_SIZE, IMAGE_SIZE), 255 / 47), atol=0.001)
+
+
+def test_steepness_marks_the_cliff_and_keeps_the_photo(tmp_path):
+    pair = make_pair(tmp_path, cliff(48))
+    height, steep = load_pair(pair), load_pair(pair, terrain="steepness")
+
+    assert steep.shape == height.shape
+    assert torch.equal(steep[:3], height[:3])
+    # The two small pixels at the cliff each see half of the 255 step, so 127.5.
+    assert torch.allclose(steep[3, :, 126:130], torch.tensor(127.5))
+    assert (steep[3, :, :116] == 0).all() and (steep[3, :, 140:] == 0).all()
+
+
+def test_blank_dem_has_no_steepness(tmp_path):
+    pair = make_pair(tmp_path, np.full((50, 50), 77))
+
+    assert (load_pair(pair, terrain="steepness")[3] == 0).all()
+
+
+def test_unknown_terrain_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="Unknown terrain 'slope'"):
+        load_pair(make_pair(tmp_path), terrain="slope")
+
+
+def test_dataset_uses_the_chosen_terrain(tmp_path):
+    pair = make_pair(tmp_path, cliff(48))
+
+    for terrain in ("height", "steepness"):
+        image, _ = LandslideDataset([pair], labels=[1], terrain=terrain)[0]
+        assert torch.equal(image, load_pair(pair, terrain=terrain))
+    assert torch.equal(LandslideDataset([pair], labels=[1])[0][0], load_pair(pair, terrain="height"))
 
 
 def test_different_shapes_are_an_error(tmp_path):

@@ -24,7 +24,7 @@ import torch
 from torch import nn
 from torch.utils.data import DataLoader
 
-from landslide_detection.dataset import LandslideDataset, StoredPhotos
+from landslide_detection.dataset import TERRAIN_FORMS, LandslideDataset, StoredPhotos
 from landslide_detection.device import DEVICE_NAMES, choose_device
 from landslide_detection.metrics import average_precision, best_cutoff, count_answers
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
@@ -52,6 +52,7 @@ class Settings:
     schedule: str = "constant"  # How the learning rate changes; see learning_rate_at.
     convolutions: int = 1  # In each block of the model.
     dem_path: str = "shared"  # Read with the photo, or in its own path; see MODELS.
+    terrain: str = "height"  # What the DEM channel holds; see TERRAIN_FORMS.
 
 
 @dataclass(frozen=True)
@@ -189,7 +190,7 @@ def fit(
 
 
 def load_part(
-    data_folder: Path, split_file: Path, part: str
+    data_folder: Path, split_file: Path, part: str, terrain: str = "height"
 ) -> tuple[list[SplitRow], LandslideDataset]:
     """Collect the photos of one part of the split."""
     if part not in ("training", "validation"):
@@ -197,7 +198,7 @@ def load_part(
     pairs = {pair.sample_id: pair for group in find_pairs(data_folder).values() for pair in group}
     rows = [row for row in load_split(split_file) if row.part == part]
     dataset = LandslideDataset(
-        [pairs[row.sample_id] for row in rows], [row.label for row in rows]
+        [pairs[row.sample_id] for row in rows], [row.label for row in rows], terrain=terrain
     )
     return rows, dataset
 
@@ -224,8 +225,10 @@ def run(
     _save_json(record, output / "record.json")
     start = time.perf_counter()
 
-    _, training_files = load_part(data_folder, split_file, "training")
-    validation_rows, validation_files = load_part(data_folder, split_file, "validation")
+    _, training_files = load_part(data_folder, split_file, "training", settings.terrain)
+    validation_rows, validation_files = load_part(
+        data_folder, split_file, "validation", settings.terrain
+    )
     training_photos = StoredPhotos(training_files, TrainingAugmentation())
     validation_photos = StoredPhotos(validation_files)
     normalize = measure_normalization(training_photos.images)  # Without augmentation.
@@ -316,6 +319,7 @@ def main() -> None:
     parser.add_argument("--schedule", choices=SCHEDULES, default=Settings.schedule)
     parser.add_argument("--convolutions", type=int, choices=(1, 2), default=1)
     parser.add_argument("--dem-path", choices=MODELS, default=Settings.dem_path)
+    parser.add_argument("--terrain", choices=TERRAIN_FORMS, default=Settings.terrain)
     parser.add_argument("--max-epochs", type=int, default=Settings.max_epochs)
     parser.add_argument("--device", choices=DEVICE_NAMES, default="auto")
     parser.add_argument(
@@ -332,6 +336,7 @@ def main() -> None:
         schedule=options.schedule,
         convolutions=options.convolutions,
         dem_path=options.dem_path,
+        terrain=options.terrain,
     )
     output = options.output or Path("runs") / run_name(settings)
     device = choose_device(options.device)

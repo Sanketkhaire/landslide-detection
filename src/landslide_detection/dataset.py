@@ -7,6 +7,8 @@ disk, so both are resized first. Photo values stay on their 0 to 255 scale.
 DEMs get two extra steps, so that they reveal less about their original size: they
 are shrunk to one small size first, and stretched to 0 to 255 at the end. A model
 may still find weaker clues.
+
+The DEM channel can hold the height or the steepness of the ground.
 """
 
 from collections.abc import Callable, Sequence
@@ -25,6 +27,7 @@ IMAGE_SIZE = 256
 # Landslide DEMs are usually smaller, so enlarging them straight to 256 leaves
 # them blurrier, and a CNN could use that blur to guess the label.
 DEM_SIZE = 48
+TERRAIN_FORMS = ("height", "steepness")  # What the DEM channel can hold.
 # The largest difference between a real photo and its DEM is about 2%.
 MAX_SHAPE_DIFFERENCE = 0.05
 
@@ -79,12 +82,26 @@ def stretch(dem: torch.Tensor) -> torch.Tensor:
     return (dem - low) / (high - low) * 255
 
 
-def load_pair(pair: ImagePair, size: int = IMAGE_SIZE) -> torch.Tensor:
+def steepness(dem: torch.Tensor) -> torch.Tensor:
+    """Return how much the height changes per pixel, in the steepest direction.
+
+    Our DEMs hold no real heights, so this is not an angle in degrees.
+    """
+    down, right = torch.gradient(dem, dim=(-2, -1))
+    return torch.hypot(down, right)  # Square root of down² + right².
+
+
+def load_pair(
+    pair: ImagePair, size: int = IMAGE_SIZE, terrain: str = "height"
+) -> torch.Tensor:
     """Resize a photo and its DEM and stack them into a [4, size, size] tensor.
 
-    The DEM is also shrunk to DEM_SIZE first and stretched to 0 to 255 at the end.
+    The DEM is also shrunk to DEM_SIZE first. Heights are stretched to 0 to 255 at
+    the end. Steepness is measured on the small, stretched DEM and then enlarged.
     A blank DEM becomes all zeros.
     """
+    if terrain not in TERRAIN_FORMS:
+        raise ValueError(f"Unknown terrain '{terrain}'. Choose from {TERRAIN_FORMS}.")
     rgb = read_rgb(pair.rgb_path)
     dem = read_dem(pair.dem_path)
     # The sizes may differ, but both must cover the same area of ground, so
@@ -99,6 +116,10 @@ def load_pair(pair: ImagePair, size: int = IMAGE_SIZE) -> torch.Tensor:
     if dem.min() == dem.max():
         # Stretching a blank DEM would divide by zero or enlarge rounding errors.
         dem_channel = torch.zeros(1, size, size)
+    elif terrain == "steepness":
+        # Measuring after the enlarging would add blocks and a false flat frame.
+        small_dem = stretch(resize(dem, DEM_SIZE))
+        dem_channel = resize(steepness(small_dem)[0].numpy(), size)
     else:
         # Shrinking pulls the extreme values inward, and more so in large DEMs, so
         # the stretch must come after it.
@@ -123,6 +144,7 @@ class LandslideDataset(Dataset):
         labels: Sequence[int],
         transform: Callable[[torch.Tensor], torch.Tensor] | None = None,
         image_size: int = IMAGE_SIZE,
+        terrain: str = "height",
     ):
         if len(pairs) != len(labels):
             raise ValueError(f"Got {len(pairs)} pairs but {len(labels)} labels")
@@ -132,12 +154,13 @@ class LandslideDataset(Dataset):
         self.labels = list(labels)
         self.transform = transform
         self.image_size = image_size
+        self.terrain = terrain
 
     def __len__(self) -> int:
         return len(self.pairs)
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
-        image = load_pair(self.pairs[index], self.image_size)
+        image = load_pair(self.pairs[index], self.image_size, self.terrain)
         if self.transform is not None:
             image = self.transform(image)
         label = torch.tensor(self.labels[index], dtype=torch.float32)
