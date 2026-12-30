@@ -12,7 +12,7 @@ import torch
 from torch.utils.data import DataLoader, TensorDataset
 
 from landslide_detection import train
-from landslide_detection.dataset import StoredPhotos, load_pair
+from landslide_detection.dataset import TERRAIN_FORMS, StoredPhotos, load_pair
 from landslide_detection.model import LandslideCNN, SeparateDemCNN
 from landslide_detection.normalization import Normalization, measure_normalization
 from landslide_detection.pairing import ImagePair
@@ -332,7 +332,7 @@ def test_each_part_is_loaded_with_the_chosen_terrain(fake_project):
     folder = fake_project / "data" / "non-landslide"
     pair = ImagePair("photo0", folder / "image" / "photo0.png", folder / "dem" / "photo0.png")
 
-    for terrain in ("height", "steepness"):
+    for terrain in TERRAIN_FORMS:
         _, photos = load_part(
             fake_project / "data", fake_project / "split.csv", "training", terrain
         )

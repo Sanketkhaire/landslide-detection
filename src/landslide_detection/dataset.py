@@ -27,7 +27,10 @@ IMAGE_SIZE = 256
 # Landslide DEMs are usually smaller, so enlarging them straight to 256 leaves
 # them blurrier, and a CNN could use that blur to guess the label.
 DEM_SIZE = 48
-TERRAIN_FORMS = ("height", "steepness")  # What the DEM channel can hold.
+# DEM files store whole numbers, which leaves small false steps. Steepness shows
+# them, and they reveal the size of the file. Shrinking this far averages them away.
+SMOOTH_DEM_SIZE = 16
+TERRAIN_FORMS = ("height", "steepness", "smooth_steepness")  # For the DEM channel.
 # The largest difference between a real photo and its DEM is about 2%.
 MAX_SHAPE_DIFFERENCE = 0.05
 
@@ -98,6 +101,7 @@ def load_pair(
 
     The DEM is also shrunk to DEM_SIZE first. Heights are stretched to 0 to 255 at
     the end. Steepness is measured on the small, stretched DEM and then enlarged.
+    Smooth steepness is the same, but shrinks the DEM to SMOOTH_DEM_SIZE.
     A blank DEM becomes all zeros.
     """
     if terrain not in TERRAIN_FORMS:
@@ -116,9 +120,10 @@ def load_pair(
     if dem.min() == dem.max():
         # Stretching a blank DEM would divide by zero or enlarge rounding errors.
         dem_channel = torch.zeros(1, size, size)
-    elif terrain == "steepness":
+    elif terrain != "height":
         # Measuring after the enlarging would add blocks and a false flat frame.
-        small_dem = stretch(resize(dem, DEM_SIZE))
+        small_size = DEM_SIZE if terrain == "steepness" else SMOOTH_DEM_SIZE
+        small_dem = stretch(resize(dem, small_size))
         dem_channel = resize(steepness(small_dem)[0].numpy(), size)
     else:
         # Shrinking pulls the extreme values inward, and more so in large DEMs, so

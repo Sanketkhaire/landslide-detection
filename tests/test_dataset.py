@@ -9,7 +9,10 @@ import pytest
 import torch
 
 from landslide_detection.dataset import (
+    DEM_SIZE,
     IMAGE_SIZE,
+    SMOOTH_DEM_SIZE,
+    TERRAIN_FORMS,
     ImageLoadError,
     LandslideDataset,
     StoredPhotos,
@@ -197,13 +200,31 @@ def test_steepness_turns_and_flips_with_the_ground():
     assert torch.allclose(steepness(dem.flip(1)), steepness(dem).flip(1))
 
 
-def test_an_even_hill_is_equally_steep_everywhere(tmp_path):
-    hill = np.tile(np.arange(48) * 1000, (48, 1))
+@pytest.mark.parametrize(
+    ("terrain", "size"), [("steepness", DEM_SIZE), ("smooth_steepness", SMOOTH_DEM_SIZE)]
+)
+def test_an_even_hill_is_equally_steep_everywhere(tmp_path, terrain, size):
+    hill = np.tile(np.arange(size) * 1000, (size, 1))
 
-    channel = load_pair(make_pair(tmp_path, hill, np.uint16), terrain="steepness")[3]
+    channel = load_pair(make_pair(tmp_path, hill, np.uint16), terrain=terrain)[3]
 
-    # From 0 to 255 in 47 steps. The edges must not look flatter than the middle.
-    assert torch.allclose(channel, torch.full((IMAGE_SIZE, IMAGE_SIZE), 255 / 47), atol=0.001)
+    # From 0 to 255 in size - 1 steps. The edges must not look flatter than the middle.
+    even = torch.full((IMAGE_SIZE, IMAGE_SIZE), 255 / (size - 1))
+    assert torch.allclose(channel, even, atol=0.001)
+
+
+def test_smooth_steepness_hides_the_false_steps_of_whole_numbers(tmp_path):
+    down, right = np.meshgrid(np.linspace(0, 1, 64), np.linspace(0, 1, 64), indexing="ij")
+    ground = 60 * right + 25 * np.sin(4 * down)  # A smooth hill.
+    exact = make_pair(tmp_path, ground * 200, np.uint16)
+    (tmp_path / "rounded").mkdir()
+    rounded = make_pair(tmp_path / "rounded", ground.round(), np.uint8)
+
+    def error(terrain):
+        maps = [load_pair(pair, terrain=terrain)[3] for pair in (exact, rounded)]
+        return ((maps[0] - maps[1]).std() / maps[0].mean()).item()
+
+    assert error("smooth_steepness") < error("steepness") / 2
 
 
 def test_steepness_marks_the_cliff_and_keeps_the_photo(tmp_path):
@@ -217,10 +238,11 @@ def test_steepness_marks_the_cliff_and_keeps_the_photo(tmp_path):
     assert (steep[3, :, :116] == 0).all() and (steep[3, :, 140:] == 0).all()
 
 
-def test_blank_dem_has_no_steepness(tmp_path):
+@pytest.mark.parametrize("terrain", ["steepness", "smooth_steepness"])
+def test_blank_dem_has_no_steepness(tmp_path, terrain):
     pair = make_pair(tmp_path, np.full((50, 50), 77))
 
-    assert (load_pair(pair, terrain="steepness")[3] == 0).all()
+    assert (load_pair(pair, terrain=terrain)[3] == 0).all()
 
 
 def test_unknown_terrain_is_an_error(tmp_path):
@@ -231,7 +253,7 @@ def test_unknown_terrain_is_an_error(tmp_path):
 def test_dataset_uses_the_chosen_terrain(tmp_path):
     pair = make_pair(tmp_path, cliff(48))
 
-    for terrain in ("height", "steepness"):
+    for terrain in TERRAIN_FORMS:
         image, _ = LandslideDataset([pair], labels=[1], terrain=terrain)[0]
         assert torch.equal(image, load_pair(pair, terrain=terrain))
     assert torch.equal(LandslideDataset([pair], labels=[1])[0][0], load_pair(pair, terrain="height"))
