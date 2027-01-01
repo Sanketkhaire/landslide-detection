@@ -74,6 +74,8 @@ class TrainingAugmentation:
             shift_right=self._random_shift(width),
         )
         image = apply_geometry(image, geometry)
+        if self.color_strength == 0:
+            return image  # Terrain maps have no colors, and may hold values below 0.
         return adjust_color(image, self._random_factor(), self._random_factor())
 
     def _random_int(self, low: int, high: int) -> int:

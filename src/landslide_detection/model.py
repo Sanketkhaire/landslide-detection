@@ -1,6 +1,6 @@
 """The custom CNNs: one landslide score for each image.
 
-LandslideCNN reads all four channels together. Shapes for a batch of B images:
+LandslideCNN reads all channels together, normally four. Shapes for a batch of B images:
 
     input       [B,   4, 256, 256]   red, green, blue and DEM
     block 1     [B,  32, 128, 128]
@@ -61,9 +61,9 @@ def make_path(channels_in: int, block_channels: Sequence[int], convolutions: int
 class LandslideCNN(nn.Module):
     """Four blocks, an average of each final grid, and one linear layer."""
 
-    def __init__(self, convolutions_per_block: int = 1):
+    def __init__(self, convolutions_per_block: int = 1, channels: int = INPUT_CHANNELS):
         super().__init__()
-        self.blocks = make_path(INPUT_CHANNELS, BLOCK_CHANNELS, convolutions_per_block)
+        self.blocks = make_path(channels, BLOCK_CHANNELS, convolutions_per_block)
         self.output = nn.Linear(BLOCK_CHANNELS[-1], 1)
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:

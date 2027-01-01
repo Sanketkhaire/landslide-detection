@@ -4,7 +4,14 @@ import math
 
 import pytest
 
-from landslide_detection.metrics import Counts, average_precision, best_cutoff, count_answers
+from landslide_detection.metrics import (
+    Counts,
+    auc,
+    average_precision,
+    best_cutoff,
+    count_answers,
+    recall_at_false_alarms,
+)
 
 # Six photos, from the highest score to the lowest.
 LABELS = [1, 0, 1, 1, 0, 0]
@@ -81,3 +88,39 @@ def test_best_cutoff_has_the_highest_f1():
 def test_bad_input_raises_an_error(labels, scores, message):
     with pytest.raises(ValueError, match=message):
         average_precision(labels, scores)
+
+
+def test_recall_with_a_limited_number_of_false_alarms():
+    #         yes  no  yes  no   yes  no ... no
+    labels = [1, 0, 1, 0, 1] + [0] * 18
+    scores = [0.99, 0.9, 0.8, 0.7, 0.6] + [0.1] * 18
+    # 20 photos have no landslide, so 5% allows 1 false alarm and 10% allows 2.
+    assert recall_at_false_alarms(labels, scores, 0) == pytest.approx(1 / 3)
+    assert recall_at_false_alarms(labels, scores, 0.05) == pytest.approx(2 / 3)
+    assert recall_at_false_alarms(labels, scores, 0.1) == 1
+    # Equal scores get the same answer, so the top landslide cannot be found alone.
+    assert recall_at_false_alarms([1, 0, 0], [0.5, 0.5, 0.1], 0) == 0
+
+
+def test_the_false_alarm_limit_is_not_lost_to_rounding():
+    # 0.07 x 100 is 7.000000000000001 on a computer, and 0.29 x 100 is 28.999999999999996.
+    labels = [0] * 29 + [1] + [0] * 71
+    scores = list(range(101, 0, -1))
+    assert recall_at_false_alarms(labels, scores, 0.29) == 1
+    assert recall_at_false_alarms(labels, scores, 0.28) == 0
+
+
+def test_auc_counts_the_pairs_in_the_right_order():
+    # Landslides 0.9 and 0.4, others 0.5, 0.4 and 0.1. The six pairs give
+    # 1, 1, 1 for 0.9 and 0, a half, 1 for 0.4.
+    assert auc([1, 0, 1, 0, 0], [0.9, 0.5, 0.4, 0.4, 0.1]) == pytest.approx(4.5 / 6)
+    assert auc([1, 1, 0], [3, 2, 1]) == 1
+    assert auc([0, 0, 1], [3, 2, 1]) == 0
+    assert auc([0, 1, 0, 1], [7, 7, 7, 7]) == 0.5
+
+
+def test_auc_needs_both_kinds():
+    with pytest.raises(ValueError, match="without a landslide"):
+        auc([1, 1], [0.2, 0.3])
+    with pytest.raises(ValueError, match="at least one landslide"):
+        auc([0, 0], [0.2, 0.3])

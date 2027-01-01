@@ -4,6 +4,7 @@ A score is any number that is higher when a landslide is more likely. A cutoff
 turns it into an answer: yes if the score is at or above the cutoff.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -47,6 +48,37 @@ def average_precision(labels: Sequence[int], scores: Sequence[float]) -> float:
     precision = found / answered_yes
     newly_found = np.diff(found, prepend=0)
     return float((precision * newly_found).sum() / found[-1])
+
+
+def auc(labels: Sequence[int], scores: Sequence[float]) -> float:
+    """Take one landslide and one other photo: how often has the landslide the higher score?
+
+    Equal scores count half. 0.5 is guessing and 1.0 is perfect. Unlike average
+    precision, the guess level does not depend on how many landslides there are.
+    """
+    labels, scores = _check(labels, scores)
+    others = np.sort(scores[labels == 0])
+    if len(others) == 0:
+        raise ValueError("AUC needs at least one photo without a landslide")
+    landslides = scores[labels == 1]
+    lower = np.searchsorted(others, landslides, side="left")
+    lower_or_equal = np.searchsorted(others, landslides, side="right")
+    return float((lower + lower_or_equal).mean() / 2 / len(others))
+
+
+def recall_at_false_alarms(
+    labels: Sequence[int], scores: Sequence[float], share: float
+) -> float:
+    """Return the share of landslides we find with a limited number of false alarms.
+
+    A share of 0.05 allows a false alarm on at most 5% of the photos without a
+    landslide.
+    """
+    _, found, answered_yes = _try_every_cutoff(labels, scores)
+    false_alarms = answered_yes - found
+    # The tiny number keeps rounding from turning a limit of 16 into 15.
+    allowed = math.floor(share * false_alarms[-1] + 1e-9)
+    return float(found[false_alarms <= allowed].max(initial=0) / found[-1])
 
 
 def best_cutoff(labels: Sequence[int], scores: Sequence[float]) -> float:
