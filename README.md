@@ -8,6 +8,7 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.16-f47230?logo=pytorch&logoColor=white)
 ![Network](https://img.shields.io/badge/Network-ConvNeXt--Tiny-6a4ce2)
 ![Runs on](https://img.shields.io/badge/Runs_on-CPU_%7C_Apple_GPU_%7C_NVIDIA-00b894)
+![License](https://img.shields.io/badge/License-MIT-008a17)
 
 </div>
 
@@ -150,5 +151,9 @@ Use `--version rgb_dem` to add terrain, or `--network custom` for our own CNN. T
 - **Test in new places:** [GVLM](https://github.com/zxk688/GVLM), [Zhang et al., 2023](https://doi.org/10.1016/j.isprsjprs.2023.01.018). Its photos are not in this repository.
 - **Example photos:** USDA National Agriculture Imagery Program (NAIP), from the USGS National Map, public domain.
 - **Network:** [ConvNeXt](https://arxiv.org/abs/2201.03545), with ImageNet weights from [torchvision](https://docs.pytorch.org/vision/stable/models/convnext.html).
+
+## 📄 License
+
+The code is under the [MIT License](LICENSE). The datasets have their own terms. The trained model learned from the Bijie dataset, which states no license, so check with its authors before commercial use.
 
 Made by [Sanket Khaire](https://github.com/Sanketkhaire).
