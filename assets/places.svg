@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" role="img"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#5c5c5c"/></marker></defs>
+<title>Score in 11 places the model never saw</title>
+<rect x="1" y="1" width="998" height="618" rx="18" fill="#ffffff" stroke="#e4e4e4" stroke-width="2"/>
+<text x="30" y="44" font-size="22" fill="#191919" font-weight="700" text-anchor="start">Eleven places that the model never saw</text>
+<text x="30" y="70" font-size="17" fill="#5c5c5c" font-weight="400" text-anchor="start">AUC: 0.5 is guessing, 1.0 is perfect</text>
+<circle cx="560" cy="65" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="576" y="71" font-size="17" fill="#191919" font-weight="400" text-anchor="start">our model</text>
+<circle cx="700" cy="65" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<text x="716" y="71" font-size="17" fill="#191919" font-weight="400" text-anchor="start">simple color rule</text>
+<line x1="384.28571428571416" y1="92" x2="384.28571428571416" y2="570" stroke="#e4e4e4" stroke-width="1" />
+<text x="384.28571428571416" y="594" font-size="16" fill="#5c5c5c" font-weight="400" text-anchor="middle">0.7</text>
+<line x1="572.8571428571429" y1="92" x2="572.8571428571429" y2="570" stroke="#e4e4e4" stroke-width="1" />
+<text x="572.8571428571429" y="594" font-size="16" fill="#5c5c5c" font-weight="400" text-anchor="middle">0.8</text>
+<line x1="761.4285714285714" y1="92" x2="761.4285714285714" y2="570" stroke="#e4e4e4" stroke-width="1" />
+<text x="761.4285714285714" y="594" font-size="16" fill="#5c5c5c" font-weight="400" text-anchor="middle">0.9</text>
+<line x1="950.0" y1="92" x2="950.0" y2="570" stroke="#e4e4e4" stroke-width="1" />
+<text x="950.0" y="594" font-size="16" fill="#5c5c5c" font-weight="400" text-anchor="middle">1.0</text>
+<text x="270" y="120" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Taitung, Taiwan</text>
+<line x1="950.0" y1="114" x2="785.9428571428573" y2="114" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="785.9428571428573" cy="114" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="950.0" cy="114" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="163" font-size="17" fill="#191919" font-weight="400" text-anchor="end">A Luoi, Vietnam</text>
+<line x1="944.3428571428572" y1="157" x2="950.0" y2="157" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="950.0" cy="157" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="944.3428571428572" cy="157" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="206" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Kodagu, India</text>
+<line x1="938.6857142857143" y1="200" x2="838.742857142857" y2="200" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="838.742857142857" cy="200" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="938.6857142857143" cy="200" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="249" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Kaikoura, New Zealand</text>
+<line x1="933.0285714285715" y1="243" x2="659.5999999999999" y2="243" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="659.5999999999999" cy="243" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="933.0285714285715" cy="243" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="292" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Los Lagos, Chile</text>
+<line x1="917.9428571428572" y1="286" x2="944.3428571428572" y2="286" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="944.3428571428572" cy="286" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="917.9428571428572" cy="286" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="335" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Kurucasile, Turkey</text>
+<line x1="836.8571428571428" y1="329" x2="372.9714285714284" y2="329" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="372.9714285714284" cy="329" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="836.8571428571428" cy="329" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="378" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Jiuzhaigou, China</text>
+<line x1="812.3428571428573" y1="372" x2="801.0285714285715" y2="372" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="801.0285714285715" cy="372" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="812.3428571428573" cy="372" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="421" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Santa Catarina, Brazil</text>
+<line x1="782.1714285714286" y1="415" x2="618.1142857142856" y2="415" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="618.1142857142856" cy="415" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="782.1714285714286" cy="415" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="464" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Chimanimani, Zimbabwe</text>
+<line x1="774.6285714285714" y1="458" x2="767.0857142857143" y2="458" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="767.0857142857143" cy="458" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="774.6285714285714" cy="458" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="507" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Osh, Kyrgyzstan</text>
+<line x1="697.3142857142857" y1="501" x2="868.9142857142856" y2="501" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="868.9142857142856" cy="501" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="697.3142857142857" cy="501" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="270" y="550" font-size="17" fill="#191919" font-weight="400" text-anchor="end">Tenejapa, Mexico</text>
+<line x1="686.0" y1="544" x2="376.742857142857" y2="544" stroke="#c9c9c9" stroke-width="3" />
+<circle cx="376.742857142857" cy="544" r="8" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="686.0" cy="544" r="8" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+</svg>

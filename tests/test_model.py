@@ -6,7 +6,6 @@ import pytest
 import torch
 
 from landslide_detection.model import LandslideCNN, SeparateDemCNN, make_block
-from landslide_detection.smoke import learning_step
 
 
 def make_model(convolutions: int = 1) -> LandslideCNN:
@@ -22,6 +21,26 @@ def make_separate_model(convolutions: int = 1) -> SeparateDemCNN:
 def make_images(count: int, size: int = 256) -> torch.Tensor:
     generator = torch.Generator().manual_seed(1)
     return torch.randn(count, 4, size, size, generator=generator)
+
+
+def check_one_learning_step(model: torch.nn.Module) -> None:
+    """Update the weights once. The loss must fall and every weight must move."""
+    images, labels = make_images(4), torch.tensor([0.0, 1.0, 0.0, 1.0])
+    loss_function = torch.nn.BCEWithLogitsLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.0001)
+    before = {name: weight.detach().clone() for name, weight in model.named_parameters()}
+
+    loss = loss_function(model(images), labels)
+    loss.backward()
+    optimizer.step()
+    with torch.no_grad():
+        loss_after = loss_function(model(images), labels)
+
+    assert math.isfinite(loss.item())
+    assert loss_after < loss
+    for name, weight in model.named_parameters():
+        assert 0 < weight.grad.abs().max() < math.inf, name
+        assert 0 < (weight.detach() - before[name]).abs().max() < math.inf, name
 
 
 def block_that_copies_its_input() -> torch.nn.Sequential:
@@ -129,16 +148,7 @@ def test_other_images_do_not_change_a_score_during_evaluation():
 
 @pytest.mark.parametrize("convolutions", [1, 2])
 def test_one_learning_step_reaches_every_weight(convolutions):
-    model = make_model(convolutions)
-    labels = torch.tensor([0.0, 1.0, 0.0, 1.0])
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.0001)
-
-    result = learning_step(model, make_images(4), labels, optimizer)
-
-    assert math.isfinite(result.loss_before)
-    assert result.loss_after < result.loss_before
-    assert all(0 < size < math.inf for size in result.gradient_sizes.values())
-    assert all(0 < change < math.inf for change in result.weight_changes.values())
+    check_one_learning_step(make_model(convolutions))
 
 
 def test_an_all_zero_dem_channel_still_works():
@@ -225,15 +235,7 @@ def test_separate_model_can_tell_where_the_terrain_is():
 
 @pytest.mark.parametrize("convolutions", [1, 2])
 def test_one_learning_step_reaches_every_weight_of_the_separate_model(convolutions):
-    model = make_separate_model(convolutions)
-    labels = torch.tensor([0.0, 1.0, 0.0, 1.0])
-    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=0.0001)
-
-    result = learning_step(model, make_images(4), labels, optimizer)
-
-    assert result.loss_after < result.loss_before
-    assert all(0 < size < math.inf for size in result.gradient_sizes.values())
-    assert all(0 < change < math.inf for change in result.weight_changes.values())
+    check_one_learning_step(make_separate_model(convolutions))
 
 
 def test_a_hidden_dem_adds_nothing_to_the_separate_model():

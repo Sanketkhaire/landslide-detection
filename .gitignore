@@ -1,5 +1,6 @@
-# Markdown files (kept on this computer only)
+# Markdown files stay on this computer, except the README
 *.md
+!/README.md
 
 # Virtual environments and Python caches
 .venv/
@@ -38,8 +39,9 @@ token*.json
 /mlruns/
 *.log
 
-# Model weights
+# Model weights, except the one that the landslide command uses
 *.pt
+!/models/landslide_convnext_tiny.pt
 *.pth
 *.ckpt
 *.safetensors
